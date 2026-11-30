@@ -1,2 +1,4 @@
 def main() -> None:
-    print("Hello from ai-video-agent!")
+    from ai_video_agent.main import main as run
+
+    run()
