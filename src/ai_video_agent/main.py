@@ -1,9 +1,13 @@
 from langchain.agents import create_agent
+from pydantic import ValidationError
 
+from ai_video_agent.middleware import observe_model_call
 from ai_video_agent.model import create_model
 from langchain.messages import SystemMessage, HumanMessage
 
+from ai_video_agent.schemas import CourseReview, VideoRequest
 from ai_video_agent.tools import read_course_note, count_course_keyword
+from ai_video_agent.workflow import build_demo_graph, create_initial_state
 
 SYSTEM_PROMPT = """
 你是一个课程助教，回答要简洁准确，严格遵守用户的输出要求。
@@ -12,47 +16,39 @@ SYSTEM_PROMPT = """
 """.strip()
 
 def main() -> None:
-    """运行一个能自主决定是否调用工具的最小Agent。"""
-    try:
-        model = create_model()
-    except RuntimeError as error:
-        raise SystemExit(f"启动失败: {error}") from None
+    """运行最小状态图Demo"""
 
-    agent = create_agent(
-        model=model,
-        system_prompt=SYSTEM_PROMPT,
-        tools=[read_course_note, count_course_keyword],
-    )
-
-    request = {
-        "messages": [
-            HumanMessage(
-                content="请使用read_course_note读取课程项目说明,并使用"
-                "count_course_keyword统计关键词'Agent'的出现次数。"
-                "最后用两句话返回:第一句概括课程项目，第二句报告统计结果。"
-            ),
-        ]
+    # 用户输入的口播稿内容现在放入到了raw_request.script中
+    # 这里默认已经经过了前端的输入验证，把内容放入到了raw_request
+    raw_request = {
+        "script": "这是一个课程项目的口播稿，内容涉及Agent的使用和应用",
+        "design_source": "default",
     }
 
-    print("正在运行Agent,请稍等...")
+    try:
+        request = VideoRequest.model_validate(raw_request)
+    except ValidationError as error:
+        print("输入验证失败:")
+        for err in error.errors():
+            print(f"字段: {err['loc'][0]}, 错误: {err['msg']}")
+        raise SystemExit(1) from None
 
-    result = agent.invoke(request)
+    graph = build_demo_graph()
+    initial_state = create_initial_state(request)
 
-    messages = result["messages"]
-    print(result.keys());
+    print("输入校验通过")
+    print(f"口播稿字符：{len(request.script)}")
+    print(f"设计来源：{request.design_source}")
+    print(f"初始状态：{initial_state['stage']}")
 
-    print(f"Agent 产生{len(messages)}条消息")
-
-    for message in messages:
-        print(f"{type(message).__name__}")
-
-    final_message = messages[-1]
-    print(f"最终回答：{final_message.text}")
-
-    print("Agent 调用的工具:")
-    for message in messages:
-        if hasattr(message, "tool_calls") and message.tool_calls:
-            for tool_call in message.tool_calls:
-                print(f"工具: {tool_call['name']}")
-                print(f"参数: {tool_call['args']}")
-
+    result = graph.invoke(initial_state)
+    print("========================================")
+    print(result.keys())
+    print(f"最终状态：{result['stage']}")
+    print(f"线程ID：{result['thread_id']}")
+    print(f"脚本路径：{result['script_path']}")
+    print(f"状态路径：{result['project_state_path']}")
+    print(f"VideoSpec路径：{result['video_spec_path']}")
+    print(f"工程路径：{result['project_path']}")
+    print(f"输出路径：{result['output_path']}")
+    
