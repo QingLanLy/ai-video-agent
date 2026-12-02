@@ -1,4 +1,4 @@
-from deepagents import HarnessProfile, create_deep_agent, register_harness_profile
+from deepagents import create_deep_agent
 from langchain.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
@@ -21,15 +21,6 @@ SYSTEM_PROMPT = """
 
 def create_video_spec_agent():
     """创建返回VideoSpec结构的Deep Agent。"""
-
-    # register_harness_profile(
-    #     "anthropic",
-    #     HarnessProfile(
-    #         excluded_middleware=frozenset(
-    #             {"AnthropicPromptCachingMiddleware"}
-    #         )
-    #     )
-    # )
 
     return create_deep_agent(
         model=create_model(),
@@ -67,7 +58,7 @@ def generate_video_spec(
         print(
             "[video_spec] 结构化结果"
             f"{len(video_spec.scenes)}幕，"
-            f"预计{video_spec.estimated_duration_second}秒"
+            f"预计{video_spec.estimated_duration_seconds}秒"
         )
         return save_video_spec_artifact(video_spec)
     except (KeyError, OSError, RuntimeError, ValueError) as error:

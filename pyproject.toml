@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 ai-video-agent = "ai_video_agent.interfaces.main:main"
+ai-video-project = "ai_video_agent.interfaces.project_builder:main"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]

@@ -75,5 +75,10 @@ class VideoSpec(BaseModel):
         return self
 
     @property
-    def estimated_duration_second(self) -> int:
+    def estimated_duration_seconds(self) -> int:
         return sum(scene.duration_seconds for scene in self.scenes)
+
+    @property
+    def estimated_duration_second(self) -> int:
+        """兼容旧版调用；新代码使用 estimated_duration_seconds。"""
+        return self.estimated_duration_seconds

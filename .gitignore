@@ -9,4 +9,5 @@ dist/
 build/
 *.egg-info/
 .langgraph_api/
-workspace/
+workspace/*
+!workspace/skills/
