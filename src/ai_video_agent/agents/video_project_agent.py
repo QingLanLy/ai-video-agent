@@ -23,7 +23,7 @@ Skill 后，先完整读取 SKILL.md，再读取 /video-spec.md。严格按照 S
 
 只能修改 /video-project/。/video-spec.md、/script.md、/skills/ 和工作区中的上一阶段工程
 都是只读输入。不要执行 shell、npm、npx、HyperFrames CLI 或 FFmpeg，也不要声称已经
-检查、预览或渲染视频。结束前必须读回 index.html、package.json、build-report.md 和
+检查、预览或渲染视频。结束前必须读回 index.html、package.json、hyperframes.json、build-report.md 和
 所有场景文件，确认内容已经真实落盘。
 """.strip()
 
@@ -109,7 +109,7 @@ def generate_video_project(
     if not _used_file_tool(calls, "write_file", "video-project/index.html"):
         raise RuntimeError("DeepAgent 没有写入 video-project/index.html")
 
-    for filename in ("index.html", "package.json", "build-report.md"):
+    for filename in ("index.html", "package.json", "hyperframes.json", "build-report.md"):
         if not _used_file_tool(calls, "read_file", f"video-project/{filename}"):
             raise RuntimeError(f"DeepAgent 写入后没有读回 {filename}")
 

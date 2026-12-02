@@ -12,6 +12,7 @@ src/ai_video_agent/
 │   └── video_project_agent.py
 ├── application/            # 工作流编排
 │   ├── __init__.py
+│   ├── project_nodes.py
 │   └── workflow.py
 ├── config/                 # 配置与项目根路径
 │   ├── __init__.py
@@ -75,13 +76,26 @@ uv run langgraph dev
 uv run --env-file .env ai-video-project
 ```
 
-此命令读取完整 VideoSpec 和 `workspace/skills/video-project/SKILL.md`，
+主工作流已在生成 VideoSpec 后自动调用工程生成 Agent：
+
+```text
+save_video_spec → begin_project_build（BUILDING）
+               → build_project（PROJECT_READY）
+               → validate_demo → render_demo → complete_demo
+```
+
+`build_project` 传递当前运行配置，检查 VideoSpec 路径和工程场景数量，
+将成功的工程路径写回状态；生成失败会清空工程路径、记录错误，
+经失败分支保存项目状态。
+
+独立命令和主工作流都读取完整 VideoSpec 和 `workspace/skills/video-project/SKILL.md`，
 重新创建 `workspace/video-project/`，为每幕生成独立 Composition、总时间轴、
 工程配置和 `build-report.md`，并用 Python 检查文件、业务文字和时间窗口。
 重新生成会清空旧的 `video-project/`，请将需要保留的手工修改另存。
 
-该入口与主工作流独立；主工作流的建工程和渲染节点仍是教学占位节点。
-工程生成 Agent 不执行 HyperFrames CLI，不代表已经渲染出视频。
+独立命令用于复用已有 VideoSpec，主工作流则串联口播稿、VideoSpec 和工程生成。
+主工作流的 `render_demo` 仍生成 `preview.txt` 占位产物；工程生成 Agent 不执行
+HyperFrames CLI，工作流显示 `COMPLETED` 不代表已经渲染出 MP4。
 
 生成完成后，在工程目录执行：
 

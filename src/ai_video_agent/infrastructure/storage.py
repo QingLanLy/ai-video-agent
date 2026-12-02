@@ -139,31 +139,6 @@ def save_demo_video_spec(state: Mapping[str, object]) -> dict[str, object]:
         }
 
 
-def build_demo_project(state: Mapping[str, object]) -> dict[str, object]:
-    """创建一个视频工程占位目录，不调用 HyperFrames"""
-
-    if state.get("stage") == "FAILED":
-        return {}
-
-    try:
-        readme = (
-            "# Demo Video Project\n\n"
-            "这是本节创建的工程占位目录，不是真实 HyperFrames 工程。\n"
-        )
-        changed = _write_if_changed(PROJECT_PATH / "README.md", readme)
-        action = "创建" if changed else "已存在，跳过创建"
-        print(f"[storage] {action}工程占位目录：{PROJECT_PATH}")
-        return {
-            "stage": "BUILDING",
-            "project_path": str(PROJECT_PATH),
-        }
-    except OSError as error:
-        return {
-            "stage": "FAILED",
-            "errors": [f"创建工程占位目录失败：{error}"],
-        }
-
-
 def render_demo(state: Mapping[str, object]) -> dict[str, object]:
     """创建文本预览占位文件，模拟渲染完成后的输出路径。"""
 

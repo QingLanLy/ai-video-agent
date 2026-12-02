@@ -2,7 +2,7 @@ from ai_video_agent.agents.video_project_agent import generate_video_project
 
 
 def main() -> None:
-    """从已有 VideoSpec 独立生成 HyperFrames 工程，尚未接入主工作流。"""
+    """从已有 VideoSpec 独立生成 HyperFrames 工程，也可由主工作流调用。"""
     print("=======生成项目中，请等待========")
     summary, tool_names = generate_video_project()
     print("==============================")
