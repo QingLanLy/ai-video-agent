@@ -1,4 +1,5 @@
 from typing import Literal, TypedDict
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from ai_video_agent.agents.video_spec_agent import generate_video_spec
 from ai_video_agent.domain.schemas import VideoRequest
@@ -40,6 +41,8 @@ def create_initial_state(
     return {
         "thread_id": thread_id,
         "script": request.script,
+        "script_path": None,
+        "project_state_path": None,
         "design_source": request.design_source,
         "video_spec_path": None,
         "project_path": None,
@@ -49,9 +52,18 @@ def create_initial_state(
         "errors": [],
     }
 
-def receive_request(state:VideoState) -> dict[str, object]:
-    """假节点：接收用户请求，更新工作流状态"""
-    return {"stage": "RECEIVED"}
+def receive_request(state: VideoState, config: RunnableConfig) -> dict[str, object]:
+    """校验用户输入，并为命令行和 Studio 统一初始化内部状态。"""
+    request = VideoRequest.model_validate(
+        {
+            "script": state["script"],
+            "design_source": state.get("design_source", "default"),
+        }
+    )
+    thread_id = config.get("configurable", {}).get(
+        "thread_id", state.get("thread_id", "lesson-demo")
+    )
+    return create_initial_state(request, thread_id=thread_id)
 
 
 def prepare_design(state: VideoState) -> dict[str, object]:
@@ -104,7 +116,7 @@ def fail_demo(state: VideoState) -> dict[str, object]:
 
 def build_demo_graph():
     """创建线性的状态图"""
-    builder = StateGraph(VideoState)
+    builder = StateGraph(VideoState, input_schema=VideoRequest)
 
     # 节点
     builder.add_node("receive_request", receive_request)

@@ -1,7 +1,14 @@
+from langchain.agents import create_agent
 from pydantic import ValidationError
-
-from ai_video_agent.application.workflow import build_demo_graph, create_initial_state
 from ai_video_agent.domain.schemas import VideoRequest
+from langchain.messages import SystemMessage, HumanMessage
+from ai_video_agent.application.workflow import build_demo_graph, create_initial_state
+
+SYSTEM_PROMPT = """
+你是一个课程助教，回答要简洁准确，严格遵守用户的输出要求。
+当用户要求了解课程项目说明时，使用read_course_note工具，不要凭记忆回答。
+当用户要求统计关键词的时候。使用count_course_keyword工具
+""".strip()
 
 def main() -> None:
     """运行最小状态图Demo"""
@@ -9,7 +16,12 @@ def main() -> None:
     # 用户输入的口播稿内容现在放入到了raw_request.script中
     # 这里默认已经经过了前端的输入验证，把内容放入到了raw_request
     raw_request = {
-        "script": "这是一个课程项目的口播稿，内容涉及Agent的使用和应用",
+        "script": (
+            "一个可靠的Agent工作流，不是让模型一次完成所有事情。"
+            "第一，状态记录任务走到了哪里。"
+            "第二，文件保存可以交给下一阶段的正式产物。"
+            "第三，确定性程序负责检查结果是否真的合格。"
+        ),
         "design_source": "default",
     }
 
@@ -37,6 +49,7 @@ def main() -> None:
     print(f"脚本路径：{result['script_path']}")
     print(f"状态路径：{result['project_state_path']}")
     print(f"VideoSpec路径：{result['video_spec_path']}")
+    print(f"视频幕数：{result['scene_count']}")
     print(f"工程路径：{result['project_path']}")
     print(f"输出路径：{result['output_path']}")
     
