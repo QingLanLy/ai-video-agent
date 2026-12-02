@@ -1,9 +1,8 @@
 from typing import Literal, TypedDict
-
 from langgraph.graph import END, START, StateGraph
-
-from ai_video_agent.schemas import VideoRequest
-from ai_video_agent.storage import build_demo_project, render_demo, save_demo_video_spec, save_script_artifact, save_project_state
+from ai_video_agent.agents.video_spec_agent import generate_video_spec
+from ai_video_agent.domain.schemas import VideoRequest
+from ai_video_agent.infrastructure.storage import build_demo_project, render_demo, save_demo_video_spec, save_project_state, save_script_artifact
 
 Stage = Literal[
     "RECEIVED",
@@ -29,6 +28,7 @@ class VideoState(TypedDict):
     project_path: str | None
     output_path: str | None
     stage: Stage
+    scene_count: int
     errors: list[str]
 
 def create_initial_state(
@@ -45,6 +45,7 @@ def create_initial_state(
         "project_path": None,
         "output_path": None,
         "stage": "RECEIVED",
+        "scene_count":0,
         "errors": [],
     }
 
@@ -109,7 +110,7 @@ def build_demo_graph():
     builder.add_node("receive_request", receive_request)
     builder.add_node("save_script", save_script_artifact)
     builder.add_node("prepare_design", prepare_design)
-    builder.add_node("save_video_spec", save_demo_video_spec)
+    builder.add_node("save_video_spec", generate_video_spec)
     builder.add_node("build_project", build_demo_project)
     builder.add_node("validate_demo", validate_demo)
     builder.add_node("render_demo", render_demo)

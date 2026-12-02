@@ -1,7 +1,7 @@
-from pathlib import Path
 from langchain.tools import tool
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from ai_video_agent.config.settings import PROJECT_ROOT
+
 COURSE_NOTE_PATH = PROJECT_ROOT / "data" / "course-introduction.txt"
 
 @tool

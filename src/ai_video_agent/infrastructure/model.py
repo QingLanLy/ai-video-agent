@@ -1,5 +1,6 @@
-from ai_video_agent.config import load_model_settings
-from langchain.chat_models import init_chat_model
+from langchain_openai import ChatOpenAI
+
+from ai_video_agent.config.settings import load_model_settings
 
 def create_model():
     """
@@ -11,11 +12,10 @@ def create_model():
     model_options = {
         "api_key": settings.api_key,
         "model": settings.model,
-        "model_provider": "openai",
         # 使用 Responses 接口支持推理模型的工具调用。
         "use_responses_api": True,
     }
     if settings.base_url:
         model_options["base_url"] = settings.base_url
 
-    return init_chat_model(**model_options)
+    return ChatOpenAI(**model_options)

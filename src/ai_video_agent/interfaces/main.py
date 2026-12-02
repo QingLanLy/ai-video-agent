@@ -1,19 +1,7 @@
-from langchain.agents import create_agent
 from pydantic import ValidationError
 
-from ai_video_agent.middleware import observe_model_call
-from ai_video_agent.model import create_model
-from langchain.messages import SystemMessage, HumanMessage
-
-from ai_video_agent.schemas import CourseReview, VideoRequest
-from ai_video_agent.tools import read_course_note, count_course_keyword
-from ai_video_agent.workflow import build_demo_graph, create_initial_state
-
-SYSTEM_PROMPT = """
-你是一个课程助教，回答要简洁准确，严格遵守用户的输出要求。
-当用户要求了解课程项目说明时，使用read_course_note工具，不要凭记忆回答。
-当用户要求统计关键词的时候。使用count_course_keyword工具
-""".strip()
+from ai_video_agent.application.workflow import build_demo_graph, create_initial_state
+from ai_video_agent.domain.schemas import VideoRequest
 
 def main() -> None:
     """运行最小状态图Demo"""

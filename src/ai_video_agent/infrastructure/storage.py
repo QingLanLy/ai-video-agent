@@ -2,7 +2,9 @@ from pathlib import Path
 from typing import Mapping
 import json
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from ai_video_agent.domain.schemas import VideoSpec
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE_ROOT = PROJECT_ROOT / "workspace"
 SCRIPT_PATH = WORKSPACE_ROOT / "script.md"
 STATE_PATH = WORKSPACE_ROOT / "project-state.json"
@@ -36,7 +38,7 @@ def save_script_artifact(state: Mapping[str, object]) -> dict[str, object]:
     except (KeyError, OSError) as error:
         return {
             "stage": "FAILED",
-            "error": [f"保存script.md失败: {error}"]
+            "errors": [f"保存script.md失败: {error}"]
         } 
 
 def save_project_state(state: Mapping[str, object]) -> dict[str, object]:
@@ -58,9 +60,52 @@ def save_project_state(state: Mapping[str, object]) -> dict[str, object]:
     except (TypeError, OSError) as error:
         return {
             "stage": "FAILED",
-            "error": [f"保存 project-state.json 失败: {error}"]
+            "errors": [f"保存 project-state.json 失败: {error}"]
         }
 
+def save_video_spec_artifact(video_spec: VideoSpec) -> dict[str, object]:
+    """把结构化输出的VideoSpec保存为后续阶段可以读取的Markdown文件。"""
+    try:
+        lines = [
+            "# Video Spec",
+            ""
+            "## Basic"
+            f"- title: {video_spec.title}",
+            f"- aspect_ratio: {video_spec.aspect_ratio}",
+            f"- estimated_duration: {video_spec.estimated_duration_second}s",
+            f"- fps: {video_spec.fps}",
+            "",
+            "## Scenes"
+        ]
+
+        for scene in video_spec.scenes:
+            lines.extend(
+                [
+                    f"### {scene.scene_id}",
+                    f"- scene_id:{scene.scene_id}",
+                    f"- narration:{scene.narration}",
+                    f"- visual_intent:{scene.visual_intent}",
+                    f"- text_elements:{'、'.join(scene.text_elements)}",
+                    f"- animation:{scene.animation}",
+                    f"- duration:{scene.duration_seconds}s"
+                    "",
+                ]
+            )
+
+        content = "\n".join(lines).rstrip() + "\n"
+        changed = _write_if_changed(VIDEO_SPEC_PATH, content)
+        action = "写入" if changed else "内容没有变化，跳过写入"
+        print(f"[storage] {action}：{VIDEO_SPEC_PATH}")
+        return {
+            "stage": "SPEC_READY",
+            "video_spec_path": str(VIDEO_SPEC_PATH),
+            "scene_count": len(video_spec.scenes)
+        }
+    except (KeyError, OSError) as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"保存 video-spec.md 失败：{error}"],
+        }
 
 def save_demo_video_spec(state: Mapping[str, object]) -> dict[str, object]:
     """生成一个教学版 VideoSpec，不调用模型，也不代表正式规范。"""
