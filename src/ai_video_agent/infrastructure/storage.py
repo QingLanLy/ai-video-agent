@@ -53,6 +53,23 @@ def save_project_state(state: Mapping[str, object]) -> dict[str, object]:
     except (KeyError, TypeError, OSError, ValueError) as error:
         return {"stage": "FAILED", "errors": [f"保存 project-state.json 失败: {error}"]}
 
+def save_design_artifact(
+    design_markdown: str,
+    *,
+    run_id: str
+) -> dict[str, object]:
+    """把当前运行的完整设计写入当前运行目录。"""
+    try:
+        paths = resolve_run_paths(run_id)
+        changed = _write_if_changed(paths.design, design_markdown)
+        action = "写入" if changed else "内容没有变化，跳过写入"
+        print(f"[storage] {action}, {paths.design}")
+        return {"design_path": str(paths.design)}
+    except (OSError, ValueError) as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"保存 design.md 失败: {error}"]
+        }
 
 def save_video_spec_artifact(
     video_spec: VideoSpec,

@@ -19,6 +19,7 @@ class RunPaths:
     root: Path
     script: Path
     state: Path
+    design: Path
     video_spec: Path
     video_project: Path
     preview: Path
@@ -40,6 +41,7 @@ def resolve_run_paths(run_id: str) -> RunPaths:
         root=root,
         script=root / "script.md",
         state=root / "project-state.json",
+        design=root / "design.md",
         video_spec=root / "video-spec.md",
         video_project=root / "video-project",
         preview=root / "video-project" / "output" / "preview.txt",

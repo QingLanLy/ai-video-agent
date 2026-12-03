@@ -25,7 +25,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   createWorkflowInput,
   findDesignInterrupt,
+  resumeVideoWorkflow,
   streamVideoWorkflow,
+  type DesignChoiceResponse,
   type DesignInterruptPayload,
   type WorkflowStage,
 } from "@/lib/agent-server";
@@ -33,6 +35,20 @@ import {
 
 const DEFAULT_SCRIPT =
   "为什么天空看起来是蓝色的？阳光进入大气层后，会和空气中的微小分子相遇。蓝光的波长更短，比红光更容易被散射到四面八方，所以当我们抬头看向天空时，来自各个方向的蓝光就进入了眼睛。到了傍晚，阳光需要穿过更厚的大气层，蓝光大多已经被散射掉，留下的红光和橙光便让晚霞呈现出温暖的颜色。";
+
+const CUSTOM_DESIGN_EXAMPLE = `# Custom Design Overrides
+
+## Colors
+- background: #FFF7ED
+- primary: #EA580C
+- text: #431407
+
+## Typography
+- title: 圆体粗体，大字号，居中
+- emphasis: 使用橙色色块标记关键词
+
+## Motion
+- transition: 温和淡入与轻微缩放`;
 
 const STAGES: Array<{
   key: Exclude<WorkflowStage, "FAILED">;
@@ -71,6 +87,12 @@ function App() {
   const [errorMessage, setErrorMessage] = useState("");
   const [designPrompt, setDesignPrompt] =
     useState<DesignInterruptPayload | null>(null);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [frontendTaskId, setFrontendTaskId] = useState<string | null>(null);
+  const [designSource, setDesignSource] =
+    useState<"default" | "custom">("default");
+  const [customDesign, setCustomDesign] = useState(CUSTOM_DESIGN_EXAMPLE);
+  const [designError, setDesignError] = useState("");
   const progressScrollRef = useRef<HTMLDivElement>(null);
 
   const workflowInput = useMemo(() => createWorkflowInput(script), [script]);
@@ -120,6 +142,10 @@ function App() {
     setStageHistory([]);
     setErrorMessage("");
     setDesignPrompt(null);
+    setThreadId(null);
+    setFrontendTaskId(nextFrontendTaskId);
+    setDesignSource("default");
+    setDesignError("");
 
     try {
       const report = await streamVideoWorkflow(
@@ -146,6 +172,7 @@ function App() {
           throw new Error("Thread 已暂停，但没有返回可读取的设计问题。");
         }
         setDesignPrompt(prompt);
+        setThreadId(report.threadId);
         setCurrentStage("WAITING_FOR_DESIGN");
         setStatus("waiting");
         return;
@@ -165,6 +192,57 @@ function App() {
     }
   }
 
+  async function handleDesignResume() {
+    if (!threadId || !frontendTaskId) {
+      setDesignError("缺少可恢复的 Thread，请重新创建任务。");
+      return;
+    }
+    if (designSource === "custom" && !customDesign.trim()) {
+      setDesignError("请填写自定义设计 Markdown。");
+      return;
+    }
+
+    const choice: DesignChoiceResponse =
+      designSource === "default"
+        ? { design_source: "default" }
+        : { design_source: "custom", design_markdown: customDesign.trim() };
+
+    setDesignError("");
+    setStatus("running");
+    try {
+      const report = await resumeVideoWorkflow(
+        threadId,
+        choice,
+        frontendTaskId,
+        {
+          onState: (state) => {
+            if (state.stage) {
+              setCurrentStage(state.stage);
+              setStageHistory((history) =>
+                history.at(-1) === state.stage
+                  ? history
+                  : [...history, state.stage as WorkflowStage],
+              );
+            }
+          },
+        },
+      );
+      if (report.state.stage === "COMPLETED") {
+        setStatus("success");
+        return;
+      }
+      const messages = report.state.errors?.filter(Boolean) ?? [];
+      setErrorMessage(messages.join("\n") || "恢复后的任务执行失败。");
+      setStatus("error");
+    } catch (error) {
+      setDesignError(
+        error instanceof Error ? error.message : "提交设计选择失败。",
+      );
+      setStatus("waiting");
+      setCurrentStage("WAITING_FOR_DESIGN");
+    }
+  }
+
   function resetTask() {
     setStatus("idle");
     setElapsed(0);
@@ -172,6 +250,11 @@ function App() {
     setStageHistory([]);
     setErrorMessage("");
     setDesignPrompt(null);
+    setThreadId(null);
+    setFrontendTaskId(null);
+    setDesignSource("default");
+    setCustomDesign(CUSTOM_DESIGN_EXAMPLE);
+    setDesignError("");
   }
 
   return (
@@ -190,7 +273,7 @@ function App() {
         </div>
       </header>
 
-      <main className="container max-w-6xl py-6 sm:py-8 lg:pb-0">
+      <main className="container max-w-6xl py-6 pb-10 sm:py-8">
         <section className="mb-5 max-w-2xl">
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">创建知识短视频</h1>
           <p className="mt-2 leading-7 text-muted-foreground">
@@ -198,16 +281,16 @@ function App() {
           </p>
         </section>
 
-        <div className="grid items-stretch gap-6 lg:h-[calc(100vh-13rem)] lg:min-h-[30rem] lg:max-h-[36rem] lg:grid-cols-[minmax(0,1fr)_18rem] lg:grid-rows-[minmax(0,1fr)]">
-          <div className="min-w-0 lg:min-h-0 lg:overflow-hidden">
-            <Card className="h-full min-h-0 overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
-              <form className="flex h-full min-h-0 flex-col" onSubmit={handleSubmit}>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+          <div className="min-w-0">
+            <Card className="min-h-[30rem] overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
+              <form className="flex min-h-[30rem] flex-col" onSubmit={handleSubmit}>
                 <CardHeader className="border-b bg-slate-50/50">
                   <CardTitle>视频文稿</CardTitle>
                   <CardDescription>输入希望制作成视频的完整口播内容。</CardDescription>
                 </CardHeader>
-                <CardContent className="flex min-h-0 flex-1 flex-col space-y-5 pt-6">
-                  <div className="flex min-h-0 flex-1 flex-col gap-2">
+                <CardContent className="flex flex-1 flex-col space-y-5 pt-6">
+                  <div className="flex flex-1 flex-col gap-2">
                     <div className="flex items-center justify-between gap-4">
                       <Label htmlFor="script">中文口播稿</Label>
                       <span className="text-xs text-muted-foreground">{scriptLength} 字</span>
@@ -218,7 +301,7 @@ function App() {
                       onChange={(event) => setScript(event.target.value)}
                       disabled={status === "running" || status === "waiting"}
                       maxLength={20_000}
-                      className="min-h-72 flex-1 resize-none border-slate-200 bg-slate-50/60 text-[15px] leading-7 focus-visible:ring-indigo-500 lg:min-h-0"
+                      className="min-h-72 flex-1 resize-none border-slate-200 bg-slate-50/60 text-[15px] leading-7 focus-visible:ring-indigo-500"
                       placeholder="请输入最终中文口播稿……"
                     />
                   </div>
@@ -237,19 +320,62 @@ function App() {
                     <Alert className="border-indigo-200 bg-indigo-50/70">
                       <Clock3 className="size-4 text-indigo-600" />
                       <AlertTitle>{designPrompt.question}</AlertTitle>
-                      <AlertDescription>
-                        <ul className="space-y-2">
+                      <AlertDescription className="space-y-4">
+                        <div className="grid gap-2 sm:grid-cols-2">
                           {designPrompt.options.map((option) => (
-                            <li key={option.value}>
-                              <span className="font-medium text-slate-900">
+                            <button
+                              type="button"
+                              key={option.value}
+                              onClick={() => {
+                                setDesignSource(option.value);
+                                setDesignError("");
+                              }}
+                              className={`rounded-lg border p-3 text-left transition ${
+                                designSource === option.value
+                                  ? "border-indigo-500 bg-white ring-2 ring-indigo-100"
+                                  : "border-slate-200 bg-white/70 hover:border-indigo-300"
+                              }`}
+                            >
+                              <span className="block font-medium text-slate-900">
                                 {option.label}
                               </span>
-                              <span className="ml-2 text-slate-600">
+                              <span className="mt-1 block text-xs leading-5 text-slate-600">
                                 {option.description}
                               </span>
-                            </li>
+                            </button>
                           ))}
-                        </ul>
+                        </div>
+
+                        {designSource === "custom" && (
+                          <div className="space-y-2">
+                            <Label htmlFor="custom-design">自定义设计覆盖</Label>
+                            <Textarea
+                              id="custom-design"
+                              value={customDesign}
+                              onChange={(event) => setCustomDesign(event.target.value)}
+                              maxLength={4_000}
+                              className="min-h-48 bg-white font-mono text-xs leading-5"
+                            />
+                            <p className="text-xs text-slate-600">
+                              只填需要覆盖的允许字段，其余字段会继承默认设计。
+                            </p>
+                          </div>
+                        )}
+
+                        {designError && (
+                          <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+                            {designError}
+                          </p>
+                        )}
+
+                        <Button
+                          type="button"
+                          onClick={handleDesignResume}
+                          className="bg-indigo-600 hover:bg-indigo-700"
+                        >
+                          <Play className="size-4 fill-current" />
+                          确认设计并继续生成
+                        </Button>
                       </AlertDescription>
                     </Alert>
                   )}
@@ -293,8 +419,8 @@ function App() {
             {/* 后续视频预览作为主内容区的第二个独立区块放在这里。 */}
           </div>
 
-          <aside className="min-w-0 lg:h-full">
-            <Card className="flex h-96 flex-col overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)] lg:h-full">
+          <aside className="min-w-0 lg:sticky lg:top-6">
+            <Card className="flex h-96 flex-col overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)] lg:h-[30rem]">
               <CardHeader className="shrink-0 gap-2 border-b bg-slate-50/60 p-5">
                 <div className="flex items-center justify-between gap-3">
                   <CardTitle className="text-lg">生成进度</CardTitle>

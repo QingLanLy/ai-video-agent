@@ -13,13 +13,13 @@ from ai_video_agent.infrastructure.video_project import (
 )
 
 SYSTEM_PROMPT = """
-你负责根据课程工作区中的 VideoSpec 创建完整的多场景 HyperFrames 工程。
+你负责根据课程工作区中的 VideoSpec 和 Design 创建完整的多场景 HyperFrames 工程。
 
 开始后必须先使用 write_todos 制定计划，再查看可用 Skills。找到与视频工程生成匹配的
-Skill 后，先完整读取 SKILL.md，再读取 /video-spec.md。严格按照 Skill 中的工程目录、
+Skill 后，先完整读取 SKILL.md，再读取 /video-spec.md 和 /design.md。严格按照 Skill 中的工程目录、
 时间轴、Composition、文件和完成条件生成 /video-project/。
 
-只能修改 /video-project/。/video-spec.md、/script.md、/skills/ 和工作区中的上一阶段工程
+只能修改 /video-project/。/video-spec.md、/design.md、script.md、/skills/ 和工作区中的上一阶段工程
 都是只读输入。不要执行 shell、npm、npx、HyperFrames CLI 或 FFmpeg，也不要声称已经
 检查、预览或渲染视频。结束前必须读回 index.html、package.json、build-report.md 和
 所有场景文件，确认内容已经真实落盘。
@@ -75,6 +75,7 @@ def generate_video_project(
     missing = [
         name
         for name, path in {
+            "design.md": paths.design,
             "video-spec.md": paths.video_spec,
             "video-project Skill": paths.video_project_skill,
         }.items()
@@ -90,7 +91,7 @@ def generate_video_project(
             "messages": [
                 HumanMessage(
                     content=(
-                        "请使用匹配的课程 Skill，读取 /video-spec.md，"
+                        "请使用匹配的课程 Skill，读取 /video-spec.md 和 /design.md"
                         "在 /video-project/ 中生成完整的多场景 HyperFrames 工程。"
                         "每一幕都必须有独立 Composition，时间窗口必须连续。"
                         "不要执行任何命令；写完后读回全部关键文件。"
@@ -111,6 +112,8 @@ def generate_video_project(
         raise RuntimeError("DeepAgent 没有读取 video-project Skill")
     if not _used_file_tool(calls, "read_file", "video-spec.md"):
         raise RuntimeError("DeepAgent 没有读取 video-spec.md")
+    if not _used_file_tool(calls, "read_file", "design.md"):
+        raise RuntimeError("DeepAgent 没有读取 design.md")
     if not _used_file_tool(calls, "write_file", "video-project/index.html"):
         raise RuntimeError("DeepAgent 没有写入 video-project/index.html")
 

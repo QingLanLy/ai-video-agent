@@ -10,9 +10,11 @@ from ai_video_agent.application.project_nodes import (
     begin_project_build,
     build_video_project,
 )
+from ai_video_agent.domain.design_choice import DesignChoiceResponse, resolve_design
 from ai_video_agent.domain.schemas import DesignInterruptPayload, VideoWorkflowInput
 from ai_video_agent.infrastructure.storage import (
     render_demo,
+    save_design_artifact,
     save_project_state,
     save_script_artifact,
 )
@@ -44,6 +46,8 @@ class VideoState(TypedDict, total=False):
     script_path: str | None
     project_state_path: str | None
     design_source: Literal["pending", "default", "custom"]
+    custom_design_markdown: str | None
+    design_path: str | None
     video_spec_path: str | None
     scene_count: int
     project_path: str | None
@@ -74,6 +78,8 @@ def initialize_run(
         "run_id": run_id,
         "script": str(state["script"]).strip(),
         "design_source": "pending",
+        "custom_design_markdown":  None,
+        "design_path": None,
         "script_path": None,
         "project_state_path": None,
         "video_spec_path": None,
@@ -100,15 +106,19 @@ DESIGN_INTERRUPT_PAYLOAD = DesignInterruptPayload(
         {
             "value": "default",
             "label": "使用默认设计",
-            "description": "采用预设的配色、字体和版式。"
+            "description": "采用预设的配色、字体和版式。",
         },
         {
             "value": "custom",
             "label": "自定义设计",
-            "description": "调整配色、字体和版式。"
-        }
+            "description": "调整配色、字体和版式。",
+        },
     ],
-    instruction="请选择一种设计方式。"
+    instruction=(
+        "默认设计只提交design_source,自定义设计还要提交design_markdown"
+        "它会在默认设计上覆盖允许的字段。"
+    ),
+    response_schema=DesignChoiceResponse.model_json_schema(),
 ).model_dump(mode="json")
 
 def mark_waiting_for_design(state: VideoState) -> dict[str, object]:
@@ -121,8 +131,15 @@ def request_design_choice(state: VideoState) -> dict[str, object]:
     """暂停Graph。把稳定的设计选择问题交给外部客户端。"""
     if state["stage"] == "FAILED":
         return {}
-    interrupt(DESIGN_INTERRUPT_PAYLOAD)
-    return {}
+    answer = interrupt(
+        DESIGN_INTERRUPT_PAYLOAD,
+        response_schema=DesignChoiceResponse
+    )
+    choice = DesignChoiceResponse.model_validate(answer)
+    return {
+        "design_source": choice.design_source,
+        "custom_design_markdown": choice.design_markdown
+    }
 
 def prepare_design(state: VideoState) -> dict[str, object]:
     """假节点：表示设计已经准备好了。"""
@@ -134,7 +151,27 @@ def prepare_design(state: VideoState) -> dict[str, object]:
             "stage": "FAILED",
             "errors": ["尚未提交设计选择，不能继续生成VideoSpec。"]
         }
-    return {"stage": "DESIGN_READY"}
+    try:
+        choice = DesignChoiceResponse(
+            design_source=state["design_source"],
+            design_markdown=state.get("custom_design_markdown"),
+        )
+        design_markdown = resolve_design(choice)
+        saved = save_design_artifact(
+            design_markdown,
+            run_id=state["run_id"]
+        )
+        if saved.get("state") == "FAILED":
+            return saved
+        return {
+            **saved,
+            "stage": "DESIGN_READY"
+        }
+    except (KeyError, OSError, ValueError) as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"准备设计失败: {error}"]
+        }
 
 
 def complete_demo(state: VideoState) -> dict[str, object]:
@@ -151,6 +188,8 @@ def validate_demo(state: VideoState) -> dict[str, object]:
         return {}
 
     missing = []
+    if not state["design_path"]:
+        missing.append("design_path")
     if not state["video_spec_path"]:
         missing.append("video_spec_path")
     if not state["project_path"]:

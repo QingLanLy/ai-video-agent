@@ -1,6 +1,7 @@
 import json
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 from pydantic import ValidationError
 
 from ai_video_agent.application.workflow import build_demo_graph
@@ -8,7 +9,7 @@ from ai_video_agent.domain.schemas import VideoWorkflowInput
 
 
 def main() -> None:
-    """本地演示第一次 Run 如何在设计选择处暂停。"""
+    """本地演示同一 Thread 上的暂停和恢复。"""
 
     # 用户输入的口播稿内容现在放入到了raw_request.script中
     # 这里默认已经经过了前端的输入验证，把内容放入到了raw_request
@@ -53,4 +54,15 @@ def main() -> None:
                 indent=2,
             )
         )
-    print("当前演示不会提交答案，也不会调用后续模型。")
+    business_run_id = result["run_id"]
+    resumed = graph.invoke(
+        Command(resume={"design_source": "default"}),
+        config,
+        interrupt_after=["prepare_design"],
+    )
+    print("========================================")
+    print("已在同一 Thread 上提交默认设计。")
+    print(f"恢复后阶段：{resumed['stage']}")
+    print(f"业务 Run ID 是否保持不变：{resumed['run_id'] == business_run_id}")
+    print(f"设计文件：{resumed['design_path']}")
+    print("本地演示在设计落盘后停止，不会调用后续模型。")
