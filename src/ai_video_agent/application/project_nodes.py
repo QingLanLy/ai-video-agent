@@ -1,16 +1,19 @@
-"""将视频工程生成能力适配为 LangGraph 节点。"""
+"""LangGraph 中的视频工程生成节点。
+
+上一阶段已经证明 DeepAgent 可以独立生成工程。这个模块只负责把那个已经
+跑通的能力翻译成 VideoState 可以理解的输入、输出和错误。
+"""
 
 from collections.abc import Mapping
-from pathlib import Path
-
 from langchain_core.runnables import RunnableConfig
 
 from ai_video_agent.agents.video_project_agent import generate_video_project
-from ai_video_agent.infrastructure.video_project import VIDEO_SPEC_PATH
+from ai_video_agent.infrastructure.run_workspace import resolve_run_paths
 
 
 def begin_project_build(state: Mapping[str, object]) -> dict[str, object]:
-    """在长时间的 Agent 调用开始前记录 BUILDING 阶段。"""
+    """在长时间 Agent 调用前记录 BUILDING 阶段。"""
+
     if state.get("stage") == "FAILED":
         return {}
     if not state.get("video_spec_path"):
@@ -25,15 +28,23 @@ def build_video_project(
     state: Mapping[str, object],
     config: RunnableConfig,
 ) -> dict[str, object]:
-    """调用工程生成 Agent，并将验收结果写回统一状态。"""
+    """调用工程生成 Agent，并把完成结果写回统一状态。"""
+
     if state.get("stage") == "FAILED":
         return {}
-    try:
-        state_spec_path = Path(str(state["video_spec_path"]))
-        if state_spec_path.resolve() != VIDEO_SPEC_PATH.resolve():
-            raise ValueError("状态中的 video_spec_path 不是当前工作区的 VideoSpec")
 
-        summary, _tool_names = generate_video_project(config=config)
+    try:
+        run_id = str(state["run_id"])
+        paths = resolve_run_paths(run_id)
+        state_spec_path = str(state["video_spec_path"])
+        if state_spec_path != str(paths.video_spec):
+            raise ValueError("状态中的 video_spec_path 不是当前任务的 VideoSpec")
+
+        summary, _tool_names = generate_video_project(
+            run_id=run_id,
+            config=config,
+        )
+
         expected_scene_count = int(state.get("scene_count", 0))
         actual_scene_count = len(summary.scene_ids)
         if actual_scene_count != expected_scene_count:
@@ -47,6 +58,8 @@ def build_video_project(
             "project_path": summary.project_path,
         }
     except Exception as error:
+        # 这里是 Agent/文件系统与 LangGraph 的边界。不论底层是模型调用失败、
+        # 文件缺失还是结构检查失败，对主图都应表达为同一种失败状态。
         return {
             "stage": "FAILED",
             "project_path": None,

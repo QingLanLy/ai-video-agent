@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "defaultActionId": "video-web",
+  "actions": [
+    {
+      "id": "video-web",
+      "name": "视频任务前端",
+      "command": "npm run dev -- --open",
+      "cwd": "agent-server-web-client",
+      "background": true,
+      "source": "agent",
+      "readiness": {
+        "outputPatterns": ["ready in"],
+        "timeoutMs": 60000
+      },
+      "open": {
+        "type": "preview",
+        "url": "http://localhost:5173/",
+        "urlFromOutput": true
+      }
+    },
+    {
+      "id": "agent-server",
+      "name": "视频任务 Agent Server",
+      "command": "uv run --env-file .env langgraph dev --no-browser",
+      "cwd": ".",
+      "background": true,
+      "source": "agent",
+      "open": {
+        "type": "terminal"
+      }
+    }
+  ]
+}

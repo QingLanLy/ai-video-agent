@@ -1,0 +1,58 @@
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import shutil
+from uuid import uuid4
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+RUNS_ROOT = PROJECT_ROOT / "var" / "runs"
+VIDEO_PROJECT_SKILL_SOURCE = (
+    PROJECT_ROOT / "workspace" / "skills" / "video-project" / "SKILL.md"
+)
+RUN_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+@dataclass(frozen=True)
+class RunPaths:
+    """一次业务运行会使用的全部路径。"""
+    root: Path
+    script: Path
+    state: Path
+    video_spec: Path
+    video_project: Path
+    preview: Path
+    skills: Path
+    video_project_skill: Path
+
+def create_run_id() -> str:
+    """创建业务目录所需要的run ID。注意，它不是Agent Server的Run ID。"""
+    return uuid4().hex
+
+def resolve_run_paths(run_id: str) -> RunPaths:
+    """只允许解析程序生成的run_id:，防止路径逃逸。"""
+    if not RUN_ID_PATTERN.fullmatch(run_id):
+        raise ValueError("非法的业务run_id。")
+
+    root = RUNS_ROOT / run_id
+
+    return RunPaths(
+        root=root,
+        script=root / "script.md",
+        state=root / "project-state.json",
+        video_spec=root / "video-spec.md",
+        video_project=root / "video-project",
+        preview=root / "video-project" / "output" / "preview.txt",
+        skills=root / "skills",
+        video_project_skill=root / "skills" / "video-project" / "SKILL.md"
+    )
+
+def prepare_run_workspace(run_id: str) -> RunPaths:
+    paths = resolve_run_paths(run_id)
+    if paths.root.exists():
+        raise FileExistsError(f"业务运行目录已存在: {paths.root}")
+    if not VIDEO_PROJECT_SKILL_SOURCE.is_file():
+        raise FileNotFoundError(f"缺少视频工程Skill:{VIDEO_PROJECT_SKILL_SOURCE}")
+    paths.video_project_skill.parent.mkdir(parents=True)
+    shutil.copy2(VIDEO_PROJECT_SKILL_SOURCE, paths.video_project_skill)
+    return paths

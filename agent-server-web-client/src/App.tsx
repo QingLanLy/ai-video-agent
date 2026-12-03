@@ -1,0 +1,312 @@
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  Circle,
+  CircleAlert,
+  Clapperboard,
+  Clock3,
+  LoaderCircle,
+  Play,
+  RotateCcw,
+} from "lucide-react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  createWorkflowInput,
+  streamVideoWorkflow,
+  type WorkflowStage,
+} from "@/lib/agent-server";
+
+
+const DEFAULT_SCRIPT =
+  "为什么天空看起来是蓝色的？阳光进入大气层后，会和空气中的微小分子相遇。蓝光的波长更短，比红光更容易被散射到四面八方，所以当我们抬头看向天空时，来自各个方向的蓝光就进入了眼睛。到了傍晚，阳光需要穿过更厚的大气层，蓝光大多已经被散射掉，留下的红光和橙光便让晚霞呈现出温暖的颜色。";
+
+const STAGES: Array<{
+  key: Exclude<WorkflowStage, "FAILED">;
+  label: string;
+  detail: string;
+}> = [
+  { key: "RECEIVED", label: "接收任务", detail: "内容已进入处理流程" },
+  { key: "DESIGN_READY", label: "分析文稿", detail: "提取主题与叙事结构" },
+  { key: "SPEC_READY", label: "规划分镜", detail: "将内容拆分为连续场景" },
+  { key: "BUILDING", label: "生成视频工程", detail: "构建画面与场景内容" },
+  { key: "PROJECT_READY", label: "检查工程", detail: "确认场景结构完整" },
+  { key: "VALIDATING", label: "校验内容", detail: "检查生成结果是否可用" },
+  { key: "RENDERING", label: "生成预览", detail: "准备视频预览内容" },
+  { key: "COMPLETED", label: "任务完成", detail: "视频工程已准备就绪" },
+];
+
+type RequestStatus = "idle" | "running" | "success" | "error";
+
+function formatElapsed(seconds: number) {
+  const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const rest = (seconds % 60).toString().padStart(2, "0");
+  return `${minutes}:${rest}`;
+}
+
+function App() {
+  const [script, setScript] = useState(DEFAULT_SCRIPT);
+  const [status, setStatus] = useState<RequestStatus>("idle");
+  const [elapsed, setElapsed] = useState(0);
+  const [currentStage, setCurrentStage] = useState<WorkflowStage | null>(null);
+  const [stageHistory, setStageHistory] = useState<WorkflowStage[]>([]);
+  const [errorMessage, setErrorMessage] = useState("");
+  const progressScrollRef = useRef<HTMLDivElement>(null);
+
+  const workflowInput = useMemo(() => createWorkflowInput(script), [script]);
+  const scriptLength = Array.from(script.trim()).length;
+
+  useEffect(() => {
+    if (status !== "running") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setElapsed((current) => current + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
+  useEffect(() => {
+    if (!currentStage || !progressScrollRef.current) {
+      return;
+    }
+    const activeStage = progressScrollRef.current.querySelector<HTMLElement>(
+      `[data-stage="${currentStage}"]`,
+    );
+    if (!activeStage) {
+      return;
+    }
+    progressScrollRef.current.scrollTo({
+      top: Math.max(
+        0,
+        activeStage.offsetTop - progressScrollRef.current.offsetTop - 20,
+      ),
+      behavior: "smooth",
+    });
+  }, [currentStage]);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workflowInput.script) {
+      setStatus("error");
+      setErrorMessage("请输入口播稿。");
+      return;
+    }
+
+    const nextFrontendTaskId = crypto.randomUUID();
+    setStatus("running");
+    setElapsed(0);
+    setCurrentStage(null);
+    setStageHistory([]);
+    setErrorMessage("");
+
+    try {
+      const finalState = await streamVideoWorkflow(
+        workflowInput,
+        nextFrontendTaskId,
+        {
+          onState: (state) => {
+            if (state.stage) {
+              setCurrentStage(state.stage);
+              setStageHistory((history) =>
+                history.at(-1) === state.stage
+                  ? history
+                  : [...history, state.stage as WorkflowStage],
+              );
+            }
+          },
+        },
+      );
+
+      if (finalState.stage === "COMPLETED") {
+        setStatus("success");
+        return;
+      }
+      const messages = finalState.errors?.filter(Boolean) ?? [];
+      setErrorMessage(messages.join("\n") || "任务没有正常完成。");
+      setStatus("error");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "任务提交失败，请稍后重试。",
+      );
+      setStatus("error");
+    }
+  }
+
+  function resetTask() {
+    setStatus("idle");
+    setElapsed(0);
+    setCurrentStage(null);
+    setStageHistory([]);
+    setErrorMessage("");
+  }
+
+  return (
+    <div className="min-h-screen bg-[radial-gradient(circle_at_top_left,_hsl(245_70%_96%),_transparent_32%),linear-gradient(to_bottom,_white,_hsl(210_20%_98%))] text-foreground">
+      <header className="border-b bg-white/80 backdrop-blur">
+        <div className="container flex h-16 items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
+              <Clapperboard className="size-5" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold leading-none">AI Video Studio</p>
+              <p className="mt-1 text-xs text-muted-foreground">知识短视频创作</p>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="container max-w-6xl py-6 sm:py-8 lg:pb-0">
+        <section className="mb-5 max-w-2xl">
+          <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">创建知识短视频</h1>
+          <p className="mt-2 leading-7 text-muted-foreground">
+            输入口播稿，开始生成后可实时查看视频进度。
+          </p>
+        </section>
+
+        <div className="grid items-stretch gap-6 lg:h-[calc(100vh-13rem)] lg:min-h-[30rem] lg:max-h-[36rem] lg:grid-cols-[minmax(0,1fr)_18rem] lg:grid-rows-[minmax(0,1fr)]">
+          <div className="min-w-0 lg:min-h-0 lg:overflow-hidden">
+            <Card className="h-full min-h-0 overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
+              <form className="flex h-full min-h-0 flex-col" onSubmit={handleSubmit}>
+                <CardHeader className="border-b bg-slate-50/50">
+                  <CardTitle>视频文稿</CardTitle>
+                  <CardDescription>输入希望制作成视频的完整口播内容。</CardDescription>
+                </CardHeader>
+                <CardContent className="flex min-h-0 flex-1 flex-col space-y-5 pt-6">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <Label htmlFor="script">中文口播稿</Label>
+                      <span className="text-xs text-muted-foreground">{scriptLength} 字</span>
+                    </div>
+                    <Textarea
+                      id="script"
+                      value={script}
+                      onChange={(event) => setScript(event.target.value)}
+                      disabled={status === "running"}
+                      maxLength={20_000}
+                      className="min-h-72 flex-1 resize-none border-slate-200 bg-slate-50/60 text-[15px] leading-7 focus-visible:ring-indigo-500 lg:min-h-0"
+                      placeholder="请输入最终中文口播稿……"
+                    />
+                  </div>
+
+                  {status === "error" && (
+                    <Alert variant="destructive">
+                      <CircleAlert className="size-4" />
+                      <AlertTitle>任务失败</AlertTitle>
+                      <AlertDescription className="whitespace-pre-wrap">
+                        {errorMessage}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                </CardContent>
+                <CardFooter className="gap-3 border-t bg-white py-5">
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="bg-indigo-600 px-6 hover:bg-indigo-700"
+                    disabled={status === "running" || !script.trim()}
+                  >
+                    {status === "running" ? (
+                      <>
+                        <LoaderCircle className="size-4 animate-spin" />
+                        正在生成
+                      </>
+                    ) : (
+                      <>
+                        <Play className="size-4 fill-current" />
+                        生成视频
+                      </>
+                    )}
+                  </Button>
+                  {(status === "error" || status === "success") && (
+                    <Button type="button" variant="outline" onClick={resetTask}>
+                      <RotateCcw className="size-4" />
+                      新任务
+                    </Button>
+                  )}
+                </CardFooter>
+              </form>
+            </Card>
+
+            {/* 后续视频预览作为主内容区的第二个独立区块放在这里。 */}
+          </div>
+
+          <aside className="min-w-0 lg:h-full">
+            <Card className="flex h-96 flex-col overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)] lg:h-full">
+              <CardHeader className="shrink-0 gap-2 border-b bg-slate-50/60 p-5">
+                <div className="flex items-center justify-between gap-3">
+                  <CardTitle className="text-lg">生成进度</CardTitle>
+                  <div className="flex items-center gap-2 rounded-full border bg-white px-3 py-1.5 font-mono text-xs">
+                    <Clock3 className="size-3.5 text-muted-foreground" />
+                    {formatElapsed(elapsed)}
+                  </div>
+                </div>
+                <CardDescription>任务状态会自动更新。</CardDescription>
+              </CardHeader>
+              <CardContent ref={progressScrollRef} className="min-h-0 overflow-y-auto py-5">
+                <div className="space-y-0">
+                  {STAGES.map((stage, index) => {
+                    const reached = stageHistory.includes(stage.key);
+                    const active = currentStage === stage.key && status === "running";
+                    return (
+                      <div
+                        key={stage.key}
+                        data-stage={stage.key}
+                        className="relative flex gap-3 pb-4 last:pb-0"
+                      >
+                        {index < STAGES.length - 1 && (
+                          <div
+                            className={`absolute left-[13px] top-7 h-[calc(100%-1rem)] w-px ${
+                              reached ? "bg-indigo-300" : "bg-slate-200"
+                            }`}
+                          />
+                        )}
+                        <div
+                          className={`relative z-10 flex size-7 shrink-0 items-center justify-center rounded-full border-2 bg-white ${
+                            active
+                              ? "border-indigo-600 text-indigo-600 shadow-[0_0_0_5px_rgba(79,70,229,0.10)]"
+                              : reached
+                                ? "border-indigo-500 bg-indigo-500 text-white"
+                                : "border-slate-200 text-slate-300"
+                          }`}
+                        >
+                          {active ? (
+                            <LoaderCircle className="size-4 animate-spin" />
+                          ) : reached ? (
+                            <Check className="size-4" />
+                          ) : (
+                            <Circle className="size-3" />
+                          )}
+                        </div>
+                        <div className="min-w-0 pt-0.5">
+                          <p className={`text-sm font-medium leading-5 ${active ? "text-indigo-700" : ""}`}>
+                            {stage.label}
+                          </p>
+                          <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{stage.detail}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          </aside>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default App;

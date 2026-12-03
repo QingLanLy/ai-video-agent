@@ -40,3 +40,35 @@ def load_model_settings() -> OpenAISettings:
             f"模型配置不完整或格式错误，请检查: {variable_text}. "
             f"请确保在 .env 文件中正确设置了这些环境变量，并且它们的值符合预期的格式。"
         ) from error
+
+
+class AgentServerSettings(BaseSettings):
+    """外部客户端连接 Agent Server 所需的最小配置。"""
+
+    url: str = Field(default="http://localhost:2024", min_length=1)
+    graph_id: str = Field(default="video_workflow", min_length=1)
+    timeout_seconds: int = Field(default=1800, ge=1, le=7200)
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        env_prefix="AGENT_SERVER_",
+        extra="ignore",
+        str_strip_whitespace=True,
+    )
+
+
+def load_agent_server_settings() -> AgentServerSettings:
+    """加载 Agent Server 连接配置。"""
+
+    try:
+        return AgentServerSettings()
+    except ValidationError as error:
+        variable_names = {
+            f"AGENT_SERVER_{str(item['loc'][0]).upper()}"
+            for item in error.errors()
+            if item["loc"]
+        }
+        raise RuntimeError(
+            "Agent Server 客户端配置错误，请检查：" + "、".join(sorted(variable_names))
+        ) from error

@@ -11,3 +11,6 @@ build/
 .langgraph_api/
 workspace/*
 !workspace/skills/
+var/
+node_modules/
+*.tsbuildinfo

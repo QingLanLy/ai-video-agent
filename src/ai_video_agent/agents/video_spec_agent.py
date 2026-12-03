@@ -60,7 +60,10 @@ def generate_video_spec(
             f"{len(video_spec.scenes)}幕，"
             f"预计{video_spec.estimated_duration_seconds}秒"
         )
-        return save_video_spec_artifact(video_spec)
+        return save_video_spec_artifact(
+                video_spec,
+                run_id=str(state["run_id"])
+            )
     except (KeyError, OSError, RuntimeError, ValueError) as error:
         return {
             "stage":"FAILED",

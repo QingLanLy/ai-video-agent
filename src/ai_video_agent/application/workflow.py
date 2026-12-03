@@ -1,10 +1,22 @@
 from typing import Literal, TypedDict
-from langchain_core.runnables import RunnableConfig
+
 from langgraph.graph import END, START, StateGraph
+
 from ai_video_agent.agents.video_spec_agent import generate_video_spec
-from ai_video_agent.application.project_nodes import begin_project_build, build_video_project
-from ai_video_agent.domain.schemas import VideoRequest
-from ai_video_agent.infrastructure.storage import render_demo, save_project_state, save_script_artifact
+from ai_video_agent.application.project_nodes import (
+    begin_project_build,
+    build_video_project,
+)
+from ai_video_agent.domain.schemas import VideoWorkflowInput
+from ai_video_agent.infrastructure.storage import (
+    render_demo,
+    save_project_state,
+    save_script_artifact,
+)
+from ai_video_agent.infrastructure.run_workspace import (
+    create_run_id,
+    prepare_run_workspace,
+)
 
 Stage = Literal[
     "RECEIVED",
@@ -20,52 +32,50 @@ Stage = Literal[
 ]
 
 
-class VideoState(TypedDict):
+class VideoState(TypedDict, total=False):
     """视频工作流状态"""
-    thread_id: str
+
+    thread_id: str | None
+    run_id: str
     script: str
     script_path: str | None
     project_state_path: str | None
-    design_source: Literal["default", "custom"]
+    design_source: Literal["pending", "default", "custom"]
     video_spec_path: str | None
+    scene_count: int
     project_path: str | None
     output_path: str | None
     stage: Stage
-    scene_count: int
     errors: list[str]
 
-def create_initial_state(
-        request:VideoRequest,
-        *,
-        thread_id="lesson-demo"
-    ) -> VideoState:
-    """创建视频工作流的初始状态"""
-    return {
-        "thread_id": thread_id,
-        "script": request.script,
+
+def initialize_run(state: VideoState) -> dict[str, object]:
+    """由服务端生成业务 run_id，并初始化内部状态。"""
+
+    run_id = create_run_id()
+    initial_state: dict[str, object] = {
+        "thread_id": None,
+        "run_id": run_id,
+        "script": str(state["script"]).strip(),
+        "design_source": state.get("design_source", "default"),
         "script_path": None,
         "project_state_path": None,
-        "design_source": request.design_source,
         "video_spec_path": None,
+        "scene_count": 0,
         "project_path": None,
         "output_path": None,
         "stage": "RECEIVED",
-        "scene_count":0,
         "errors": [],
     }
-
-def receive_request(state: VideoState, config: RunnableConfig) -> dict[str, object]:
-    """校验用户输入，并为命令行和 Studio 统一初始化内部状态。"""
-    request = VideoRequest.model_validate(
-        {
-            "script": state["script"],
-            "design_source": state.get("design_source", "default"),
+    try:
+        prepare_run_workspace(run_id)
+        return initial_state
+    except (FileExistsError, FileNotFoundError, OSError, ValueError) as error:
+        return {
+            **initial_state,
+            "stage": "FAILED",
+            "errors": [f"创建独立运行目录失败：{error}"],
         }
-    )
-    thread_id = config.get("configurable", {}).get(
-        "thread_id", state.get("thread_id", "lesson-demo")
-    )
-    return create_initial_state(request, thread_id=thread_id)
 
 
 def prepare_design(state: VideoState) -> dict[str, object]:
@@ -83,7 +93,7 @@ def complete_demo(state: VideoState) -> dict[str, object]:
 
 
 def validate_demo(state: VideoState) -> dict[str, object]:
-    """假节点：检查教学版 VideoSpec 和工程路径是否已经准备好。"""
+    """检查下游占位阶段需要的产物路径是否已经准备好。"""
 
     if state["stage"] == "FAILED":
         return {}
@@ -97,7 +107,7 @@ def validate_demo(state: VideoState) -> dict[str, object]:
     if missing:
         return {
             "stage": "FAILED",
-            "errors": [f"教学版检查失败，缺少：{', '.join(missing)}"],
+            "errors": [f"工作流产物检查失败，缺少：{', '.join(missing)}"],
         }
     return {"stage": "VALIDATING"}
 
@@ -118,10 +128,10 @@ def fail_demo(state: VideoState) -> dict[str, object]:
 
 def build_demo_graph():
     """创建线性的状态图"""
-    builder = StateGraph(VideoState, input_schema=VideoRequest)
+    builder = StateGraph(VideoState, input_schema=VideoWorkflowInput)
 
     # 节点
-    builder.add_node("receive_request", receive_request)
+    builder.add_node("initialize_run", initialize_run)
     builder.add_node("save_script", save_script_artifact)
     builder.add_node("prepare_design", prepare_design)
     builder.add_node("save_video_spec", generate_video_spec)
@@ -134,8 +144,8 @@ def build_demo_graph():
     builder.add_node("save_project_state", save_project_state)
 
     # 边
-    builder.add_edge(START, "receive_request")
-    builder.add_edge("receive_request", "save_script")
+    builder.add_edge(START, "initialize_run")
+    builder.add_edge("initialize_run", "save_script")
     builder.add_edge("save_script", "prepare_design")
     builder.add_edge("prepare_design", "save_video_spec")
     builder.add_edge("save_video_spec", "begin_project_build")
@@ -145,9 +155,9 @@ def build_demo_graph():
         "validate_demo",
         route_after_validation,
         {
-            "render_demo":"render_demo",
-            "fail_demo":"fail_demo"
-        }
+            "render_demo": "render_demo",
+            "fail_demo": "fail_demo",
+        },
     )
     builder.add_edge("render_demo", "complete_demo")
     builder.add_edge("complete_demo", "save_project_state")

@@ -12,22 +12,10 @@ import re
 import shutil
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from pathlib import Path
 
 from ai_video_agent.domain.schemas import VideoSpec
 from ai_video_agent.domain.video_spec_artifact import parse_video_spec_markdown
-
-
-# __file__ 位于 src/ai_video_agent/infrastructure/ 中，向上三级回到本课项目根目录。
-# 这里使用绝对路径作为锚点，避免程序从不同工作目录启动时找错文件。
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-WORKSPACE_ROOT = PROJECT_ROOT / "workspace"
-
-# 输入、输出和 Skill 都集中定义在这里。
-# Agent 看到的是 /video-spec.md 这类虚拟路径，但 Backend 最终会把它映射到下面的真实磁盘路径。
-VIDEO_SPEC_PATH = WORKSPACE_ROOT / "video-spec.md"
-VIDEO_PROJECT_PATH = WORKSPACE_ROOT / "video-project"
-VIDEO_PROJECT_SKILL_PATH = WORKSPACE_ROOT / "skills" / "video-project" / "SKILL.md"
+from ai_video_agent.infrastructure.run_workspace import RunPaths
 
 
 @dataclass(frozen=True)
@@ -66,30 +54,30 @@ class _TagCollector(HTMLParser):
         self.tags.append(values)
 
 
-def reset_video_project_directory() -> None:
-    """清空固定输出目录，避免旧场景让新一轮生成出现假成功。"""
+def reset_video_project_directory(paths: RunPaths) -> None:
+    """清空当前任务的输出目录，避免旧场景残留。"""
 
     # shutil.rmtree() 会递归删除目录，所以删除前必须再做一次安全边界检查：
     # 1. 目标的直接父目录必须是本课 workspace；
     # 2. 目标不能是指向其他位置的符号链接。
     # 这道检查不是业务需求，而是对破坏性文件操作的防护。
-    if VIDEO_PROJECT_PATH.parent != WORKSPACE_ROOT or VIDEO_PROJECT_PATH.is_symlink():
+    if paths.video_project.parent != paths.root or paths.video_project.is_symlink():
         raise RuntimeError("拒绝清理非预期的视频工程目录")
 
     # 必须整体清理，而不是覆盖同名文件。
     # 例如上一轮有 scene-04，这一轮只有三幕，仅覆盖会让旧 scene-04 继续留在工程中。
-    if VIDEO_PROJECT_PATH.exists():
-        shutil.rmtree(VIDEO_PROJECT_PATH)
+    if paths.video_project.exists():
+        shutil.rmtree(paths.video_project)
 
     # 清理后立即重建空目录，让 Agent 后续可以直接在其中写文件。
-    VIDEO_PROJECT_PATH.mkdir(parents=True)
+    paths.video_project.mkdir(parents=True)
 
 
-def load_video_spec() -> VideoSpec:
+def load_video_spec(paths: RunPaths) -> VideoSpec:
     """读取 Markdown VideoSpec，并转换为稳定的业务对象。"""
 
     try:
-        markdown = VIDEO_SPEC_PATH.read_text(encoding="utf-8")
+        markdown = paths.video_spec.read_text(encoding="utf-8")
     except OSError as error:
         # 把底层读取错误转成课程领域中更容易理解的错误，同时保留原始异常链。
         raise ValueError(f"无法读取 video-spec.md：{error}") from error
@@ -98,28 +86,28 @@ def load_video_spec() -> VideoSpec:
     return parse_video_spec_markdown(markdown)
 
 
-def _require_files(spec: VideoSpec) -> None:
+def _require_files(spec: VideoSpec, paths: RunPaths) -> None:
     """确认顶层固定文件和每幕场景文件都已落盘。"""
 
     # 这些是每个 HyperFrames 工程都必须拥有的固定文件。
     required = {
-        VIDEO_PROJECT_PATH / "index.html",
-        VIDEO_PROJECT_PATH / "package.json",
-        VIDEO_PROJECT_PATH / "hyperframes.json",
-        VIDEO_PROJECT_PATH / "meta.json",
-        VIDEO_PROJECT_PATH / ".gitignore",
-        VIDEO_PROJECT_PATH / "build-report.md",
+        paths.video_project / "index.html",
+        paths.video_project / "package.json",
+        paths.video_project / "hyperframes.json",
+        paths.video_project / "meta.json",
+        paths.video_project / ".gitignore",
+        paths.video_project / "build-report.md",
     }
 
     # 场景文件不能写死：VideoSpec 有几幕，就动态加入几个期望文件。
     required.update(
-        VIDEO_PROJECT_PATH / "compositions" / f"{scene.scene_id}.html"
+        paths.video_project / "compositions" / f"{scene.scene_id}.html"
         for scene in spec.scenes
     )
 
     # 错误信息只显示相对于 video-project 的路径，学生更容易在工程树中定位。
     missing = sorted(
-        path.relative_to(VIDEO_PROJECT_PATH).as_posix()
+        path.relative_to(paths.video_project).as_posix()
         for path in required
         if not path.is_file()
     )
@@ -127,10 +115,10 @@ def _require_files(spec: VideoSpec) -> None:
         raise ValueError("视频工程缺少文件：" + "、".join(missing))
 
 
-def _load_json(filename: str) -> dict[str, object]:
+def _load_json(filename: str, paths: RunPaths) -> dict[str, object]:
     """读取一个顶层 JSON 配置，并确保其根结构是对象。"""
 
-    path = VIDEO_PROJECT_PATH / filename
+    path = paths.video_project / filename
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -143,10 +131,10 @@ def _load_json(filename: str) -> dict[str, object]:
     return value
 
 
-def _validate_configuration() -> None:
+def _validate_configuration(paths: RunPaths) -> None:
     """检查工程配置是否遵守本课锁定的 HyperFrames 契约。"""
 
-    package = _load_json("package.json")
+    package = _load_json("package.json", paths)
     scripts = package.get("scripts")
     if not isinstance(scripts, dict):
         raise ValueError("package.json 缺少 scripts")
@@ -158,12 +146,12 @@ def _validate_configuration() -> None:
         if not isinstance(command, str) or "hyperframes@0.9.19" not in command:
             raise ValueError(f"package.json 的 {name} 没有锁定 HyperFrames 0.9.19")
 
-    config = _load_json("hyperframes.json")
+    config = _load_json("hyperframes.json", paths)
     # authoringSkill 记录这个工程采用哪套创作规范，不是 Python 导入路径。
     if config.get("authoringSkill") != "general-video":
         raise ValueError("hyperframes.json 缺少 general-video authoringSkill")
 
-    meta = _load_json("meta.json")
+    meta = _load_json("meta.json", paths)
     # id 和 name 是工程的最小身份信息，不只检查键存在，还要检查值的类型。
     if not isinstance(meta.get("id"), str) or not isinstance(meta.get("name"), str):
         raise ValueError("meta.json 必须包含字符串 id 和 name")
@@ -178,10 +166,10 @@ def _float_attr(tag: dict[str, str], name: str, label: str) -> float:
         raise ValueError(f"{label} 缺少有效的 {name}") from error
 
 
-def _validate_index(spec: VideoSpec) -> None:
+def _validate_index(spec: VideoSpec, paths: RunPaths) -> None:
     """检查顶层 Composition、场景挂载关系和全局时间窗口。"""
 
-    source = (VIDEO_PROJECT_PATH / "index.html").read_text(encoding="utf-8")
+    source = (paths.video_project / "index.html").read_text(encoding="utf-8")
 
     # 先解析标签属性，后面的检查就不需要用正则表达式猜测 HTML 结构。
     collector = _TagCollector()
@@ -201,7 +189,13 @@ def _validate_index(spec: VideoSpec) -> None:
     # 本课统一使用 1080×1920 竖屏；顶层时长必须等于 VideoSpec 所有场景的总时长。
     if root.get("data-width") != "1080" or root.get("data-height") != "1920":
         raise ValueError("video-root 必须使用 1080×1920 画布")
-    if abs(_float_attr(root, "data-duration", "video-root") - spec.estimated_duration_seconds) > 0.01:
+    if (
+        abs(
+            _float_attr(root, "data-duration", "video-root")
+            - spec.estimated_duration_seconds
+        )
+        > 0.01
+    ):
         raise ValueError("video-root 总时长与 VideoSpec 不一致")
 
     hosts = [tag for tag in collector.tags if tag.get("data-composition-src")]
@@ -235,10 +229,13 @@ def _validate_index(spec: VideoSpec) -> None:
             raise ValueError(f"{scene.scene_id} 的 data-start 不连续")
 
         # 容差 0.01 用来吸收浮点数表示误差，不代表可以任意改动时长。
-        if abs(
-            _float_attr(host, "data-duration", scene.scene_id)
-            - scene.duration_seconds
-        ) > 0.01:
+        if (
+            abs(
+                _float_attr(host, "data-duration", scene.scene_id)
+                - scene.duration_seconds
+            )
+            > 0.01
+        ):
             raise ValueError(f"{scene.scene_id} 的 data-duration 不正确")
         start += scene.duration_seconds
 
@@ -270,10 +267,10 @@ def _visible_text(source: str) -> str:
     return re.sub(r"\s+", "", without_tags)
 
 
-def _validate_scenes(spec: VideoSpec) -> None:
+def _validate_scenes(spec: VideoSpec, paths: RunPaths) -> None:
     """逐幕检查 Sub-composition 文件的结构、文字和局部时间轴。"""
 
-    compositions = VIDEO_PROJECT_PATH / "compositions"
+    compositions = paths.video_project / "compositions"
     expected = {f"{scene.scene_id}.html" for scene in spec.scenes}
     actual = {path.name for path in compositions.glob("*.html")}
 
@@ -317,17 +314,22 @@ def _validate_scenes(spec: VideoSpec) -> None:
         # 局部场景和顶层工程使用同一画布尺寸，时长则与当前 scene 契约一致。
         if root.get("data-width") != "1080" or root.get("data-height") != "1920":
             raise ValueError(f"{path.name} 必须使用 1080×1920 画布")
-        if abs(
-            _float_attr(root, "data-duration", scene.scene_id)
-            - scene.duration_seconds
-        ) > 0.01:
+        if (
+            abs(
+                _float_attr(root, "data-duration", scene.scene_id)
+                - scene.duration_seconds
+            )
+            > 0.01
+        ):
             raise ValueError(f"{path.name} 的时长与 VideoSpec 不一致")
 
         # 业务文字是否真正进入画面，不能只靠模型在最终消息中声称“已完成”。
         # 本课要求 narration 和所有 text_elements 都出现在 template 的可见文本中。
         visible = _visible_text(template)
         required_text = [scene.narration, *scene.text_elements]
-        missing_text = [text for text in required_text if re.sub(r"\s+", "", text) not in visible]
+        missing_text = [
+            text for text in required_text if re.sub(r"\s+", "", text) not in visible
+        ]
         if missing_text:
             raise ValueError(f"{path.name} 缺少业务文字：" + "、".join(missing_text))
 
@@ -343,10 +345,10 @@ def _validate_scenes(spec: VideoSpec) -> None:
             raise ValueError(f"{path.name} 必须创建且只创建一个暂停时间轴")
 
 
-def _validate_report(spec: VideoSpec) -> None:
+def _validate_report(spec: VideoSpec, paths: RunPaths) -> None:
     """检查生成报告是否如实记录场景和本课未执行的操作。"""
 
-    report = (VIDEO_PROJECT_PATH / "build-report.md").read_text(encoding="utf-8")
+    report = (paths.video_project / "build-report.md").read_text(encoding="utf-8")
 
     # 报告应该覆盖 VideoSpec 中的每个场景，方便人工回看生成结果。
     missing = [scene.scene_id for scene in spec.scenes if scene.scene_id not in report]
@@ -359,22 +361,22 @@ def _validate_report(spec: VideoSpec) -> None:
         raise ValueError("build-report.md 没有记录未执行的检查和渲染")
 
 
-def validate_video_project() -> VideoProjectSummary:
+def validate_video_project(paths: RunPaths) -> VideoProjectSummary:
     """用确定性 Python 检查 Agent 是否真的生成了完整工程。"""
 
     # 验收顺序从“输入契约”到“文件存在”，再到“文件内容正确”。
     # 前一步不通过就立即抛错，避免后面出现更难理解的连锁错误。
-    spec = load_video_spec()
-    _require_files(spec)
-    _validate_configuration()
-    _validate_index(spec)
-    _validate_scenes(spec)
-    _validate_report(spec)
+    spec = load_video_spec(paths)
+    _require_files(spec, paths)
+    _validate_configuration(paths)
+    _validate_index(spec, paths)
+    _validate_scenes(spec, paths)
+    _validate_report(spec, paths)
 
     # 只有上面所有检查都没有抛出异常，才会返回这份摘要。
     # 命令入口用它向学生输出工程路径、场景列表和总时长。
     return VideoProjectSummary(
-        project_path=str(VIDEO_PROJECT_PATH),
+        project_path=str(paths.video_project),
         scene_ids=tuple(scene.scene_id for scene in spec.scenes),
         duration_seconds=spec.estimated_duration_seconds,
     )

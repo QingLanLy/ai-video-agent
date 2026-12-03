@@ -22,6 +22,7 @@ dependencies = [
 ai-video-agent = "ai_video_agent.interfaces.main:main"
 ai-video-project = "ai_video_agent.interfaces.project_builder:main"
 concept-demo = "ai_video_agent.agent_server_concepts.client:main"
+ai-video-client = "ai_video_agent.api_client:main"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]

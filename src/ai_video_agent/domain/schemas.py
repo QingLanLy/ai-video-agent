@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 
 class CourseReview(BaseModel):
@@ -9,7 +9,7 @@ class CourseReview(BaseModel):
 class VideoRequest(BaseModel):
     """进入视频工作流前，用户必须提供最小输入。"""
     script: str = Field(
-        min_length=1,
+        min_length=1, 
         max_length=20_000,
         description="视频脚本内容"
     )
@@ -73,12 +73,15 @@ class VideoSpec(BaseModel):
         if actual_ids != expected_ids:
             raise ValueError("scene_id 必须从 scene-01 开始编号")
         return self
-
+    
     @property
     def estimated_duration_seconds(self) -> int:
         return sum(scene.duration_seconds for scene in self.scenes)
 
-    @property
-    def estimated_duration_second(self) -> int:
-        """兼容旧版调用；新代码使用 estimated_duration_seconds。"""
-        return self.estimated_duration_seconds
+class VideoWorkflowInput(VideoRequest):
+    """Agent Server和外部客户端允许提交的公开字段。"""
+    design_source: Literal['default'] = Field(
+        default="default",
+        description="当前阶段固定使用默认设计。"
+    )
+    model_config = ConfigDict(extra="forbid")
