@@ -1,7 +1,8 @@
 {
   "dependencies": ["."],
   "graphs": {
-    "video_workflow": "./src/ai_video_agent/interfaces/studio_graph.py:graph"
+    "video_workflow": "./src/ai_video_agent/interfaces/studio_graph.py:graph",
+    "concept_workflow": "./src/ai_video_agent/agent_server_concepts/graph.py:graph"
   },
   "env": "./.env"
 }

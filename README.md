@@ -4,6 +4,10 @@
 
 ```text
 src/ai_video_agent/
+├── agent_server_concepts/  # Agent Server 五个核心对象实验
+│   ├── __init__.py
+│   ├── graph.py
+│   └── client.py
 ├── agents/                 # Agent 工具与中间件
 │   ├── __init__.py
 │   ├── middleware.py
@@ -113,3 +117,36 @@ FFmpeg/ffprobe 和可用的浏览器环境。
 
 `hyperframes-template1/2/3` 是迁入的教学参考工程，保留在本地工作区，
 不复制参考项目的历史渲染、缓存和生成状态。
+
+## Agent Server 五个核心对象实验
+
+同一个开发服务加载 `video_workflow` 和 `concept_workflow` 两张图。
+`concept_workflow` 使用固定规则生成方案，不调用模型，不写视频工程。
+
+第一个终端启动服务：
+
+```bash
+uv run langgraph dev
+```
+
+第二个终端运行 SDK 客户端：
+
+```bash
+uv run --env-file .env concept-demo
+```
+
+客户端默认连接 `http://127.0.0.1:2024`；可通过 `.env` 中的
+`AGENT_SERVER_URL` 指定服务地址。
+
+实验会读取 Graph、查询默认 Assistant、创建带有
+`context={"plan_style": "detailed"}` 的命名 Assistant，执行一次无持久 Thread
+的 Run，然后创建一个 Thread，分别用两个 Run 演示中断和恢复。
+第二次 Run 使用同一 Thread 的 `command.resume`，保留前一次生成的方案。
+客户端提交固定的同意结果作为教学演示。
+
+Studio 中也可以选择 `concept_workflow`，输入 `topic` 和 `mode`；
+`mode="one_shot"` 直接完成，`mode="approval"` 暂停等待恢复。
+Graph 使用 Agent Server 提供的 Checkpoint 保存跨 Run 状态。
+
+参考课程锁定了较早的 LangGraph/SDK；本项目保留已安装兼容版本
+`langgraph==1.2.24`、`langgraph-sdk==0.4.14`，避免影响视频生成依赖。
