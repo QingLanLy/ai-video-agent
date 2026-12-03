@@ -6,17 +6,12 @@ class CourseReview(BaseModel):
     keyword:str = Field(description="统计的关键词")
     keyword_count:int = Field(ge=0, description="关键词出现次数")
 
-class VideoRequest(BaseModel):
-    """进入视频工作流前，用户必须提供最小输入。"""
+class ScriptInput(BaseModel):
+    """所有视频请求共享的口播稿输入。"""
     script: str = Field(
         min_length=1, 
         max_length=20_000,
         description="视频脚本内容"
-    )
-
-    design_source: Literal["default", "custom"] = Field(
-        default="default",
-        description="视频设计来源，'default'表示使用默认设计，'custom'表示使用自定义设计"
     )
 
     @field_validator("script")
@@ -27,6 +22,34 @@ class VideoRequest(BaseModel):
         if not value:
             raise ValueError("口播稿不能只有空白字符")
         return value
+
+
+class VideoRequest(ScriptInput):
+    """已经完成设计选择后的业务请求。"""
+
+    design_source: Literal["default", "custom"] = Field(
+        default="default",
+        description="视频设计来源，'default'表示使用默认设计，'custom'表示使用自定义设计"
+    )
+
+
+class VideoWorkflowInput(ScriptInput):
+    """首次run的公开输入。设计来源由 interrupt中断 后的答案决定。"""
+    model_config = ConfigDict(extra="forbid")
+
+class DesignChoiceOption(BaseModel):
+    """前端/客户端 可以展示的设计选择。"""
+    value: Literal["default", "custom"]
+    label: str
+    description: str
+
+class DesignInterruptPayload(BaseModel):
+    """工作流暂停时交给客户端的Payload。"""
+    kind: Literal["design_choice"] = "design_choice"
+    version: Literal[1] = 1
+    question: str
+    options: list[DesignChoiceOption] = Field(min_length=2, max_length=2)
+    instruction: str
 
 class VideoScene(BaseModel):
     scene_id:str = Field(
@@ -77,11 +100,3 @@ class VideoSpec(BaseModel):
     @property
     def estimated_duration_seconds(self) -> int:
         return sum(scene.duration_seconds for scene in self.scenes)
-
-class VideoWorkflowInput(VideoRequest):
-    """Agent Server和外部客户端允许提交的公开字段。"""
-    design_source: Literal['default'] = Field(
-        default="default",
-        description="当前阶段固定使用默认设计。"
-    )
-    model_config = ConfigDict(extra="forbid")

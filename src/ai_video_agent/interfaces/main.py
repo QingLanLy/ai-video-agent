@@ -1,3 +1,6 @@
+import json
+
+from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import ValidationError
 
 from ai_video_agent.application.workflow import build_demo_graph
@@ -5,7 +8,7 @@ from ai_video_agent.domain.schemas import VideoWorkflowInput
 
 
 def main() -> None:
-    """从工作流入口运行 VideoSpec 与真实视频工程生成。"""
+    """本地演示第一次 Run 如何在设计选择处暂停。"""
 
     # 用户输入的口播稿内容现在放入到了raw_request.script中
     # 这里默认已经经过了前端的输入验证，把内容放入到了raw_request
@@ -16,7 +19,6 @@ def main() -> None:
             "第二，文件保存可以交给下一阶段的正式产物。"
             "第三，确定性程序负责检查结果是否真的合格。"
         ),
-        "design_source": "default",
     }
 
     try:
@@ -27,20 +29,28 @@ def main() -> None:
             print(f"字段: {err['loc'][0]}, 错误: {err['msg']}")
         raise SystemExit(1) from None
 
-    graph = build_demo_graph()
+    graph = build_demo_graph(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "local-design-demo"}}
 
     print("输入校验通过")
     print(f"口播稿字符：{len(request.script)}")
-    print(f"设计来源：{request.design_source}")
 
-    result = graph.invoke(request.model_dump())
+    result = graph.invoke(request.model_dump(), config)
+    snapshot = graph.get_state(config)
     print("========================================")
-    print(result.keys())
-    print(f"最终状态：{result['stage']}")
+    print(f"当前状态：{result['stage']}")
+    print(f"Thread ID：{result['thread_id']}")
     print(f"业务 Run ID：{result['run_id']}")
     print(f"脚本路径：{result['script_path']}")
     print(f"状态路径：{result['project_state_path']}")
-    print(f"VideoSpec路径：{result['video_spec_path']}")
-    print(f"视频幕数：{result['scene_count']}")
-    print(f"工程路径：{result['project_path']}")
-    print(f"输出路径：{result['output_path']}")
+    print(f"待继续节点：{', '.join(snapshot.next)}")
+    if snapshot.interrupts:
+        print("设计中断载荷：")
+        print(
+            json.dumps(
+                snapshot.interrupts[0].value,
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    print("当前演示不会提交答案，也不会调用后续模型。")

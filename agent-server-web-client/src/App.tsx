@@ -24,7 +24,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   createWorkflowInput,
+  findDesignInterrupt,
   streamVideoWorkflow,
+  type DesignInterruptPayload,
   type WorkflowStage,
 } from "@/lib/agent-server";
 
@@ -38,6 +40,11 @@ const STAGES: Array<{
   detail: string;
 }> = [
   { key: "RECEIVED", label: "接收任务", detail: "内容已进入处理流程" },
+  {
+    key: "WAITING_FOR_DESIGN",
+    label: "等待设计选择",
+    detail: "任务已保存，等待用户决定视觉方案",
+  },
   { key: "DESIGN_READY", label: "分析文稿", detail: "提取主题与叙事结构" },
   { key: "SPEC_READY", label: "规划分镜", detail: "将内容拆分为连续场景" },
   { key: "BUILDING", label: "生成视频工程", detail: "构建画面与场景内容" },
@@ -47,7 +54,7 @@ const STAGES: Array<{
   { key: "COMPLETED", label: "任务完成", detail: "视频工程已准备就绪" },
 ];
 
-type RequestStatus = "idle" | "running" | "success" | "error";
+type RequestStatus = "idle" | "running" | "waiting" | "success" | "error";
 
 function formatElapsed(seconds: number) {
   const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
@@ -62,6 +69,8 @@ function App() {
   const [currentStage, setCurrentStage] = useState<WorkflowStage | null>(null);
   const [stageHistory, setStageHistory] = useState<WorkflowStage[]>([]);
   const [errorMessage, setErrorMessage] = useState("");
+  const [designPrompt, setDesignPrompt] =
+    useState<DesignInterruptPayload | null>(null);
   const progressScrollRef = useRef<HTMLDivElement>(null);
 
   const workflowInput = useMemo(() => createWorkflowInput(script), [script]);
@@ -110,9 +119,10 @@ function App() {
     setCurrentStage(null);
     setStageHistory([]);
     setErrorMessage("");
+    setDesignPrompt(null);
 
     try {
-      const finalState = await streamVideoWorkflow(
+      const report = await streamVideoWorkflow(
         workflowInput,
         nextFrontendTaskId,
         {
@@ -128,7 +138,18 @@ function App() {
           },
         },
       );
+      const finalState = report.state;
 
+      if (finalState.stage === "WAITING_FOR_DESIGN") {
+        const prompt = findDesignInterrupt(report.interrupts);
+        if (!prompt) {
+          throw new Error("Thread 已暂停，但没有返回可读取的设计问题。");
+        }
+        setDesignPrompt(prompt);
+        setCurrentStage("WAITING_FOR_DESIGN");
+        setStatus("waiting");
+        return;
+      }
       if (finalState.stage === "COMPLETED") {
         setStatus("success");
         return;
@@ -150,6 +171,7 @@ function App() {
     setCurrentStage(null);
     setStageHistory([]);
     setErrorMessage("");
+    setDesignPrompt(null);
   }
 
   return (
@@ -194,7 +216,7 @@ function App() {
                       id="script"
                       value={script}
                       onChange={(event) => setScript(event.target.value)}
-                      disabled={status === "running"}
+                      disabled={status === "running" || status === "waiting"}
                       maxLength={20_000}
                       className="min-h-72 flex-1 resize-none border-slate-200 bg-slate-50/60 text-[15px] leading-7 focus-visible:ring-indigo-500 lg:min-h-0"
                       placeholder="请输入最终中文口播稿……"
@@ -210,18 +232,46 @@ function App() {
                       </AlertDescription>
                     </Alert>
                   )}
+
+                  {status === "waiting" && designPrompt && (
+                    <Alert className="border-indigo-200 bg-indigo-50/70">
+                      <Clock3 className="size-4 text-indigo-600" />
+                      <AlertTitle>{designPrompt.question}</AlertTitle>
+                      <AlertDescription>
+                        <ul className="space-y-2">
+                          {designPrompt.options.map((option) => (
+                            <li key={option.value}>
+                              <span className="font-medium text-slate-900">
+                                {option.label}
+                              </span>
+                              <span className="ml-2 text-slate-600">
+                                {option.description}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </AlertDescription>
+                    </Alert>
+                  )}
                 </CardContent>
                 <CardFooter className="gap-3 border-t bg-white py-5">
                   <Button
                     type="submit"
                     size="lg"
                     className="bg-indigo-600 px-6 hover:bg-indigo-700"
-                    disabled={status === "running" || !script.trim()}
+                    disabled={
+                      status === "running" || status === "waiting" || !script.trim()
+                    }
                   >
                     {status === "running" ? (
                       <>
                         <LoaderCircle className="size-4 animate-spin" />
                         正在生成
+                      </>
+                    ) : status === "waiting" ? (
+                      <>
+                        <Clock3 className="size-4" />
+                        等待设计选择
                       </>
                     ) : (
                       <>
@@ -230,7 +280,7 @@ function App() {
                       </>
                     )}
                   </Button>
-                  {(status === "error" || status === "success") && (
+                  {(status === "error" || status === "success" || status === "waiting") && (
                     <Button type="button" variant="outline" onClick={resetTask}>
                       <RotateCcw className="size-4" />
                       新任务
@@ -260,6 +310,7 @@ function App() {
                   {STAGES.map((stage, index) => {
                     const reached = stageHistory.includes(stage.key);
                     const active = currentStage === stage.key && status === "running";
+                    const waiting = currentStage === stage.key && status === "waiting";
                     return (
                       <div
                         key={stage.key}
@@ -277,6 +328,8 @@ function App() {
                           className={`relative z-10 flex size-7 shrink-0 items-center justify-center rounded-full border-2 bg-white ${
                             active
                               ? "border-indigo-600 text-indigo-600 shadow-[0_0_0_5px_rgba(79,70,229,0.10)]"
+                              : waiting
+                                ? "border-amber-500 bg-amber-50 text-amber-700 shadow-[0_0_0_5px_rgba(245,158,11,0.10)]"
                               : reached
                                 ? "border-indigo-500 bg-indigo-500 text-white"
                                 : "border-slate-200 text-slate-300"
@@ -284,6 +337,8 @@ function App() {
                         >
                           {active ? (
                             <LoaderCircle className="size-4 animate-spin" />
+                          ) : waiting ? (
+                            <Clock3 className="size-4" />
                           ) : reached ? (
                             <Check className="size-4" />
                           ) : (
@@ -291,7 +346,7 @@ function App() {
                           )}
                         </div>
                         <div className="min-w-0 pt-0.5">
-                          <p className={`text-sm font-medium leading-5 ${active ? "text-indigo-700" : ""}`}>
+                          <p className={`text-sm font-medium leading-5 ${active ? "text-indigo-700" : waiting ? "text-amber-700" : ""}`}>
                             {stage.label}
                           </p>
                           <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{stage.detail}</p>

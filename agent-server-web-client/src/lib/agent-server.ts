@@ -2,6 +2,7 @@ export const GRAPH_ID = "video_workflow";
 
 export type WorkflowStage =
   | "RECEIVED"
+  | "WAITING_FOR_DESIGN"
   | "DESIGN_READY"
   | "SPEC_READY"
   | "BUILDING"
@@ -13,11 +14,12 @@ export type WorkflowStage =
 
 export type VideoWorkflowInput = {
   script: string;
-  design_source: "default";
 };
 
 export type VideoWorkflowState = {
+  thread_id?: string;
   run_id?: string;
+  design_source?: "pending" | "default" | "custom";
   stage?: WorkflowStage;
   script_path?: string | null;
   video_spec_path?: string | null;
@@ -29,19 +31,49 @@ export type VideoWorkflowState = {
   [key: string]: unknown;
 };
 
+export type DesignChoiceOption = {
+  value: "default" | "custom";
+  label: string;
+  description: string;
+};
+
+export type DesignInterruptPayload = {
+  kind: "design_choice";
+  version: 1;
+  question: string;
+  options: DesignChoiceOption[];
+  instruction: string;
+};
+
+export type InterruptRecord = {
+  value?: unknown;
+  id?: string;
+};
+
+export type PausedWorkflowReport = {
+  threadId: string;
+  agentRunId?: string;
+  state: VideoWorkflowState;
+  next: string[];
+  interrupts: InterruptRecord[];
+};
+
 export type RunStreamHandlers = {
-  onAgentRunId?: (runId: string) => void;
   onState: (state: VideoWorkflowState) => void;
 };
 
 type ServerError = { detail?: string };
 type StreamEvent = { event: string; data: unknown };
+type ThreadResource = { thread_id?: string; detail?: string };
+type ThreadStateResponse = {
+  values?: VideoWorkflowState;
+  next?: string[];
+  interrupts?: InterruptRecord[];
+  detail?: string;
+};
 
 export function createWorkflowInput(script: string): VideoWorkflowInput {
-  return {
-    script: script.trim(),
-    design_source: "default",
-  };
+  return { script: script.trim() };
 }
 
 function parseEventBlock(block: string): StreamEvent | null {
@@ -59,7 +91,6 @@ function parseEventBlock(block: string): StreamEvent | null {
   if (dataLines.length === 0) {
     return null;
   }
-
   const rawData = dataLines.join("\n");
   return {
     event,
@@ -75,14 +106,73 @@ function readErrorDetail(value: unknown): string | undefined {
   return typeof detail === "string" ? detail : undefined;
 }
 
+function isDesignInterrupt(value: unknown): value is DesignInterruptPayload {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      "kind" in value &&
+      value.kind === "design_choice" &&
+      "version" in value &&
+      value.version === 1 &&
+      "question" in value &&
+      typeof value.question === "string" &&
+      "options" in value &&
+      Array.isArray(value.options),
+  );
+}
+
+export function findDesignInterrupt(
+  interrupts: InterruptRecord[],
+): DesignInterruptPayload | null {
+  for (const item of interrupts) {
+    if (isDesignInterrupt(item.value)) {
+      return item.value;
+    }
+  }
+  return null;
+}
+
+async function createThread(): Promise<string> {
+  const response = await fetch("/agent-api/threads", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      graph_id: GRAPH_ID,
+      metadata: {
+        __name__: "等待设计选择",
+        workflow_stage: "design_selection",
+      },
+    }),
+  });
+  const data = (await response.json().catch(() => null)) as ThreadResource | null;
+  if (!response.ok || !data?.thread_id) {
+    throw new Error(
+      data?.detail || `Agent Server 创建 Thread 失败：HTTP ${response.status}`,
+    );
+  }
+  return data.thread_id;
+}
+
+async function readThreadState(threadId: string): Promise<ThreadStateResponse> {
+  const response = await fetch(`/agent-api/threads/${threadId}/state`);
+  const data = (await response.json().catch(() => null)) as
+    | ThreadStateResponse
+    | null;
+  if (!response.ok || !data) {
+    throw new Error(
+      data?.detail || `Agent Server 读取 Thread State 失败：HTTP ${response.status}`,
+    );
+  }
+  return data;
+}
+
 export async function streamVideoWorkflow(
   input: VideoWorkflowInput,
   frontendTaskId: string,
   handlers: RunStreamHandlers,
-): Promise<VideoWorkflowState> {
-  // 浏览器请求同源 /agent-api，Vite 再代理到 localhost:2024。
-  // 请求使用无状态 Run，本课不创建可恢复的 Thread。
-  const response = await fetch("/agent-api/runs/stream", {
+): Promise<PausedWorkflowReport> {
+  const threadId = await createThread();
+  const response = await fetch(`/agent-api/threads/${threadId}/runs/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -108,7 +198,7 @@ export async function streamVideoWorkflow(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let finalState: VideoWorkflowState = {};
+  let agentRunId: string | undefined;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -133,25 +223,34 @@ export async function streamVideoWorkflow(
         "run_id" in streamEvent.data &&
         typeof streamEvent.data.run_id === "string"
       ) {
-        handlers.onAgentRunId?.(streamEvent.data.run_id);
+        agentRunId = streamEvent.data.run_id;
       }
       if (
         streamEvent.event === "values" &&
         streamEvent.data &&
         typeof streamEvent.data === "object"
       ) {
-        finalState = streamEvent.data as VideoWorkflowState;
-        handlers.onState(finalState);
+        handlers.onState(streamEvent.data as VideoWorkflowState);
       }
     }
-
     if (done) {
       break;
     }
   }
 
-  if (!finalState.stage) {
-    throw new Error("Agent Server 没有返回工作流最终状态。");
+  const threadState = await readThreadState(threadId);
+  const state = threadState.values ?? {};
+  const interrupts = threadState.interrupts ?? [];
+  if (state.stage !== "WAITING_FOR_DESIGN" || !findDesignInterrupt(interrupts)) {
+    throw new Error("工作流没有在设计选择处正确暂停。");
   }
-  return finalState;
+
+  handlers.onState(state);
+  return {
+    threadId,
+    agentRunId,
+    state,
+    next: threadState.next ?? [],
+    interrupts,
+  };
 }

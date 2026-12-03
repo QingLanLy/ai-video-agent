@@ -1,13 +1,16 @@
+from collections.abc import Mapping
 from typing import Literal, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from ai_video_agent.agents.video_spec_agent import generate_video_spec
 from ai_video_agent.application.project_nodes import (
     begin_project_build,
     build_video_project,
 )
-from ai_video_agent.domain.schemas import VideoWorkflowInput
+from ai_video_agent.domain.schemas import DesignInterruptPayload, VideoWorkflowInput
 from ai_video_agent.infrastructure.storage import (
     render_demo,
     save_project_state,
@@ -35,7 +38,7 @@ Stage = Literal[
 class VideoState(TypedDict, total=False):
     """视频工作流状态"""
 
-    thread_id: str | None
+    thread_id: str
     run_id: str
     script: str
     script_path: str | None
@@ -48,16 +51,29 @@ class VideoState(TypedDict, total=False):
     stage: Stage
     errors: list[str]
 
+def _read_thread_id(config: RunnableConfig) -> str:
+    """读取Agent Server写入运行配置真实的Thread ID。"""
+    configurable = config.get("configurable", {})
 
-def initialize_run(state: VideoState) -> dict[str, object]:
+    if not isinstance(configurable, Mapping):
+        raise ValueError("运行配置中缺少 configurable")
+    thread_id = configurable.get("thread_id")
+    if not isinstance(thread_id, str) or not thread_id:
+        raise ValueError("运行配置中缺少 thread_id")
+    return thread_id
+
+def initialize_run(
+    state: VideoState,
+    config: RunnableConfig
+) -> dict[str, object]:
     """由服务端生成业务 run_id，并初始化内部状态。"""
 
     run_id = create_run_id()
     initial_state: dict[str, object] = {
-        "thread_id": None,
+        "thread_id": "",
         "run_id": run_id,
         "script": str(state["script"]).strip(),
-        "design_source": state.get("design_source", "default"),
+        "design_source": "pending",
         "script_path": None,
         "project_state_path": None,
         "video_spec_path": None,
@@ -68,6 +84,7 @@ def initialize_run(state: VideoState) -> dict[str, object]:
         "errors": [],
     }
     try:
+        initial_state["thread_id"] = _read_thread_id(config)
         prepare_run_workspace(run_id)
         return initial_state
     except (FileExistsError, FileNotFoundError, OSError, ValueError) as error:
@@ -77,11 +94,46 @@ def initialize_run(state: VideoState) -> dict[str, object]:
             "errors": [f"创建独立运行目录失败：{error}"],
         }
 
+DESIGN_INTERRUPT_PAYLOAD = DesignInterruptPayload(
+    question="你想怎样设计这个视频？",
+    options=[
+        {
+            "value": "default",
+            "label": "使用默认设计",
+            "description": "采用预设的配色、字体和版式。"
+        },
+        {
+            "value": "custom",
+            "label": "自定义设计",
+            "description": "调整配色、字体和版式。"
+        }
+    ],
+    instruction="请选择一种设计方式。"
+).model_dump(mode="json")
+
+def mark_waiting_for_design(state: VideoState) -> dict[str, object]:
+    """在进入中断节点前，先写入可观察的等待阶段。"""
+    if state["stage"] == "FAILED":
+        return {}
+    return {"stage": "WAITING_FOR_DESIGN"}
+
+def request_design_choice(state: VideoState) -> dict[str, object]:
+    """暂停Graph。把稳定的设计选择问题交给外部客户端。"""
+    if state["stage"] == "FAILED":
+        return {}
+    interrupt(DESIGN_INTERRUPT_PAYLOAD)
+    return {}
 
 def prepare_design(state: VideoState) -> dict[str, object]:
     """假节点：表示设计已经准备好了。"""
     if state["stage"] == "FAILED":
         return {}
+
+    if state["design_source"] == "pending":
+        return {
+            "stage": "FAILED",
+            "errors": ["尚未提交设计选择，不能继续生成VideoSpec。"]
+        }
     return {"stage": "DESIGN_READY"}
 
 
@@ -126,13 +178,16 @@ def fail_demo(state: VideoState) -> dict[str, object]:
     return {"stage": "FAILED"}
 
 
-def build_demo_graph():
+def build_demo_graph(*, checkpointer=None):
     """创建线性的状态图"""
     builder = StateGraph(VideoState, input_schema=VideoWorkflowInput)
 
     # 节点
     builder.add_node("initialize_run", initialize_run)
     builder.add_node("save_script", save_script_artifact)
+    builder.add_node("mark_waiting_for_design", mark_waiting_for_design)
+    builder.add_node("save_waiting_state", save_project_state)
+    builder.add_node("request_design_choice", request_design_choice)
     builder.add_node("prepare_design", prepare_design)
     builder.add_node("save_video_spec", generate_video_spec)
     builder.add_node("begin_project_build", begin_project_build)
@@ -146,7 +201,10 @@ def build_demo_graph():
     # 边
     builder.add_edge(START, "initialize_run")
     builder.add_edge("initialize_run", "save_script")
-    builder.add_edge("save_script", "prepare_design")
+    builder.add_edge("save_script", "mark_waiting_for_design")
+    builder.add_edge("mark_waiting_for_design", "save_waiting_state")
+    builder.add_edge("save_waiting_state", "request_design_choice")
+    builder.add_edge("request_design_choice", "prepare_design")
     builder.add_edge("prepare_design", "save_video_spec")
     builder.add_edge("save_video_spec", "begin_project_build")
     builder.add_edge("begin_project_build", "build_project")
@@ -164,4 +222,4 @@ def build_demo_graph():
     builder.add_edge("fail_demo", "save_project_state")
     builder.add_edge("save_project_state", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
