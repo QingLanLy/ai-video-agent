@@ -58,6 +58,45 @@ class AgentServerSettings(BaseSettings):
     )
 
 
+class DashScopeSettings(BaseSettings):
+    """阿里云百炼 Qwen-Audio-TTS 连接配置。
+
+    模型、音色和音频参数是课程固定协议，不开放为环境变量。
+    """
+
+    api_key: str = Field(min_length=1, repr=False)
+    workspace_id: str = Field(
+        min_length=1,
+        pattern=r"^[A-Za-z0-9-]+$",
+    )
+    request_timeout_seconds: int = Field(default=180, ge=1, le=600)
+    download_timeout_seconds: int = Field(default=120, ge=1, le=600)
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        env_prefix="DASHSCOPE_",
+        extra="ignore",
+        str_strip_whitespace=True,
+    )
+
+
+def load_dashscope_settings() -> DashScopeSettings:
+    """加载配音服务配置，并给出可操作的缺失字段提示。"""
+
+    try:
+        return DashScopeSettings()
+    except ValidationError as error:
+        variable_names = {
+            f"DASHSCOPE_{str(item['loc'][0]).upper()}"
+            for item in error.errors()
+            if item["loc"]
+        }
+        raise RuntimeError(
+            "配音服务配置不完整或格式错误，请检查：" + "、".join(sorted(variable_names))
+        ) from error
+
+
 def load_agent_server_settings() -> AgentServerSettings:
     """加载 Agent Server 连接配置。"""
 

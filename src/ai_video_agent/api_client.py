@@ -11,10 +11,12 @@ from langgraph_sdk import get_client
 from langgraph_sdk.errors import LangGraphError
 from pydantic import ValidationError
 
-from ai_video_agent.config.settings import AgentServerSettings, load_agent_server_settings
+from ai_video_agent.config.settings import (
+    AgentServerSettings,
+    load_agent_server_settings,
+)
 from ai_video_agent.domain.design_choice import DesignChoiceResponse
 from ai_video_agent.domain.schemas import VideoWorkflowInput
-
 
 DEFAULT_SCRIPT = (
     "一个可观察的 Agent 工作流，会把任务拆成明确阶段。"
@@ -232,6 +234,8 @@ async def async_main() -> None:
     print(f"当前 Thread 的 Run 数：{len(completed.runs)}")
     print(f"设计文件：{completed.final_state.get('design_path')}")
     print(f"分镜文件：{completed.final_state.get('video_spec_path')}")
+    print(f"音频清单：{completed.final_state.get('audio_manifest_path')}")
+    print(f"逐幕音频：{completed.final_state.get('audio_paths')}")
     print(f"视频工程：{completed.final_state.get('project_path')}")
 
 

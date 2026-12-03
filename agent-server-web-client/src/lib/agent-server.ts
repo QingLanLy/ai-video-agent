@@ -5,6 +5,7 @@ export type WorkflowStage =
   | "WAITING_FOR_DESIGN"
   | "DESIGN_READY"
   | "SPEC_READY"
+  | "AUDIO_READY"
   | "BUILDING"
   | "PROJECT_READY"
   | "VALIDATING"
@@ -22,6 +23,8 @@ export type VideoWorkflowState = {
   script_path?: string | null;
   design_path?: string | null;
   video_spec_path?: string | null;
+  audio_manifest_path?: string | null;
+  audio_paths?: string[];
   project_path?: string | null;
   project_state_path?: string | null;
   output_path?: string | null;

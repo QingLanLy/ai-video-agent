@@ -63,6 +63,11 @@ const STAGES: Array<{
   },
   { key: "DESIGN_READY", label: "分析文稿", detail: "提取主题与叙事结构" },
   { key: "SPEC_READY", label: "规划分镜", detail: "将内容拆分为连续场景" },
+  {
+    key: "AUDIO_READY",
+    label: "生成逐幕配音",
+    detail: "冻结 WAV 并记录真实时长",
+  },
   { key: "BUILDING", label: "生成视频工程", detail: "构建画面与场景内容" },
   { key: "PROJECT_READY", label: "检查工程", detail: "确认场景结构完整" },
   { key: "VALIDATING", label: "校验内容", detail: "检查生成结果是否可用" },

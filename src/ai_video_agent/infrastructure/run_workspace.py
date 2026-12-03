@@ -21,6 +21,8 @@ class RunPaths:
     state: Path
     design: Path
     video_spec: Path
+    audio_root: Path
+    audio_manifest: Path
     video_project: Path
     preview: Path
     skills: Path
@@ -43,10 +45,12 @@ def resolve_run_paths(run_id: str) -> RunPaths:
         state=root / "project-state.json",
         design=root / "design.md",
         video_spec=root / "video-spec.md",
+        audio_root=root / "audio",
+        audio_manifest=root / "audio-manifest.json",
         video_project=root / "video-project",
         preview=root / "video-project" / "output" / "preview.txt",
         skills=root / "skills",
-        video_project_skill=root / "skills" / "video-project" / "SKILL.md"
+        video_project_skill=root / "skills" / "video-project" / "SKILL.md",
     )
 
 def prepare_run_workspace(run_id: str) -> RunPaths:

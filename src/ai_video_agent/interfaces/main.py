@@ -7,7 +7,6 @@ from pydantic import ValidationError
 from ai_video_agent.application.workflow import build_demo_graph
 from ai_video_agent.domain.schemas import VideoWorkflowInput
 
-
 def main() -> None:
     """本地演示同一 Thread 上的暂停和恢复。"""
 

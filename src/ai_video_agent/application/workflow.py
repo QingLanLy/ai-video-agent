@@ -6,12 +6,15 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from ai_video_agent.agents.video_spec_agent import generate_video_spec
+from ai_video_agent.application.audio_nodes import prepare_audio
 from ai_video_agent.application.project_nodes import (
     begin_project_build,
     build_video_project,
 )
 from ai_video_agent.domain.design_choice import DesignChoiceResponse, resolve_design
 from ai_video_agent.domain.schemas import DesignInterruptPayload, VideoWorkflowInput
+from ai_video_agent.domain.video_spec_artifact import parse_video_spec_markdown
+from ai_video_agent.infrastructure.audio_assets import load_audio_manifest, validate_manifest_against_spec
 from ai_video_agent.infrastructure.storage import (
     render_demo,
     save_design_artifact,
@@ -21,6 +24,7 @@ from ai_video_agent.infrastructure.storage import (
 from ai_video_agent.infrastructure.run_workspace import (
     create_run_id,
     prepare_run_workspace,
+    resolve_run_paths,
 )
 
 Stage = Literal[
@@ -28,6 +32,7 @@ Stage = Literal[
     "WAITING_FOR_DESIGN",
     "DESIGN_READY",
     "SPEC_READY",
+    "AUDIO_READY",
     "BUILDING",
     "PROJECT_READY",
     "VALIDATING",
@@ -50,6 +55,8 @@ class VideoState(TypedDict, total=False):
     design_path: str | None
     video_spec_path: str | None
     scene_count: int
+    audio_manifest_path: str | None
+    audio_paths: list[str]
     project_path: str | None
     output_path: str | None
     stage: Stage
@@ -78,12 +85,14 @@ def initialize_run(
         "run_id": run_id,
         "script": str(state["script"]).strip(),
         "design_source": "pending",
-        "custom_design_markdown":  None,
+        "custom_design_markdown": None,
         "design_path": None,
         "script_path": None,
         "project_state_path": None,
         "video_spec_path": None,
         "scene_count": 0,
+        "audio_manifest_path": None,
+        "audio_paths": [],
         "project_path": None,
         "output_path": None,
         "stage": "RECEIVED",
@@ -192,6 +201,10 @@ def validate_demo(state: VideoState) -> dict[str, object]:
         missing.append("design_path")
     if not state["video_spec_path"]:
         missing.append("video_spec_path")
+    if not state["audio_manifest_path"]:
+        missing.append("audio_manifest_path")
+    if not state["audio_paths"]:
+        missing.append("audio_paths")
     if not state["project_path"]:
         missing.append("project_path")
 
@@ -199,6 +212,20 @@ def validate_demo(state: VideoState) -> dict[str, object]:
         return {
             "stage": "FAILED",
             "errors": [f"工作流产物检查失败，缺少：{', '.join(missing)}"],
+        }
+    
+    try:
+        run_id = state["run_id"]
+        paths = resolve_run_paths(run_id)
+        if state["audio_manifest_path"] != str(paths.audio_manifest):
+            raise ValueError("状态中的音频清单不属于当前任务")
+        spec = parse_video_spec_markdown(paths.video_spec.read_text(encoding="utf-8"))
+        manifest = load_audio_manifest(run_id=run_id)
+        validate_manifest_against_spec(manifest, spec)
+    except (OSError, ValueError) as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"音频产物检查失败：{error}"],
         }
     return {"stage": "VALIDATING"}
 
@@ -218,7 +245,7 @@ def fail_demo(state: VideoState) -> dict[str, object]:
 
 
 def build_demo_graph(*, checkpointer=None):
-    """创建线性的状态图"""
+    """创建会在设计选择处暂停的视频工作流。"""
     builder = StateGraph(VideoState, input_schema=VideoWorkflowInput)
 
     # 节点
@@ -229,13 +256,14 @@ def build_demo_graph(*, checkpointer=None):
     builder.add_node("request_design_choice", request_design_choice)
     builder.add_node("prepare_design", prepare_design)
     builder.add_node("save_video_spec", generate_video_spec)
+    builder.add_node("prepare_audio", prepare_audio)
     builder.add_node("begin_project_build", begin_project_build)
     builder.add_node("build_project", build_video_project)
     builder.add_node("validate_demo", validate_demo)
     builder.add_node("render_demo", render_demo)
     builder.add_node("complete_demo", complete_demo)
     builder.add_node("fail_demo", fail_demo)
-    builder.add_node("save_project_state", save_project_state)
+    builder.add_node("save_final_state", save_project_state)
 
     # 边
     builder.add_edge(START, "initialize_run")
@@ -245,7 +273,8 @@ def build_demo_graph(*, checkpointer=None):
     builder.add_edge("save_waiting_state", "request_design_choice")
     builder.add_edge("request_design_choice", "prepare_design")
     builder.add_edge("prepare_design", "save_video_spec")
-    builder.add_edge("save_video_spec", "begin_project_build")
+    builder.add_edge("save_video_spec", "prepare_audio")
+    builder.add_edge("prepare_audio", "begin_project_build")
     builder.add_edge("begin_project_build", "build_project")
     builder.add_edge("build_project", "validate_demo")
     builder.add_conditional_edges(
@@ -257,8 +286,8 @@ def build_demo_graph(*, checkpointer=None):
         },
     )
     builder.add_edge("render_demo", "complete_demo")
-    builder.add_edge("complete_demo", "save_project_state")
-    builder.add_edge("fail_demo", "save_project_state")
-    builder.add_edge("save_project_state", END)
+    builder.add_edge("complete_demo", "save_final_state")
+    builder.add_edge("fail_demo", "save_final_state")
+    builder.add_edge("save_final_state", END)
 
     return builder.compile(checkpointer=checkpointer)
