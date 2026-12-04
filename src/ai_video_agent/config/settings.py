@@ -81,6 +81,30 @@ class DashScopeSettings(BaseSettings):
     )
 
 
+class SandboxSettings(BaseSettings):
+    """OpenSandbox SDK 的连接、资源和生命周期配置。"""
+
+    domain: str = Field(default="localhost:8080", min_length=1)
+    api_key: str = Field(default="course-local-key", min_length=1, repr=False)
+    protocol: str = Field(default="http", pattern=r"^https?$")
+    image: str = Field(default="ai-video-hyperframes:1.0.0", min_length=1)
+    use_server_proxy: bool = True
+    cpu: str = Field(default="2", min_length=1)
+    memory: str = Field(default="4Gi", min_length=1)
+    request_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    ready_timeout_seconds: int = Field(default=120, ge=1, le=600)
+    lifetime_seconds: int = Field(default=900, ge=10, le=3600)
+    command_timeout_seconds: int = Field(default=60, ge=1, le=300)
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        env_prefix="SANDBOX_",
+        extra="ignore",
+        str_strip_whitespace=True,
+    )
+
+
 def load_dashscope_settings() -> DashScopeSettings:
     """加载配音服务配置，并给出可操作的缺失字段提示。"""
 
@@ -110,4 +134,20 @@ def load_agent_server_settings() -> AgentServerSettings:
         }
         raise RuntimeError(
             "Agent Server 客户端配置错误，请检查：" + "、".join(sorted(variable_names))
+        ) from error
+
+
+def load_sandbox_settings() -> SandboxSettings:
+    """加载沙箱配置，并把字段错误转换为可操作的提示。"""
+
+    try:
+        return SandboxSettings()
+    except ValidationError as error:
+        variable_names = {
+            f"SANDBOX_{str(item['loc'][0]).upper()}"
+            for item in error.errors()
+            if item["loc"]
+        }
+        raise RuntimeError(
+            "沙箱配置不完整或格式错误，请检查：" + "、".join(sorted(variable_names))
         ) from error

@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "opensandbox==1.1.1",
     "deepagents==0.7.8",
     "langchain-core==1.6.6",
     "langgraph-cli[inmem]==0.4.31",
@@ -24,6 +25,7 @@ ai-video-agent = "ai_video_agent.interfaces.main:main"
 ai-video-project = "ai_video_agent.interfaces.project_builder:main"
 concept-demo = "ai_video_agent.agent_server_concepts.client:main"
 ai-video-client = "ai_video_agent.api_client:main"
+ai-video-sandbox-check = "ai_video_agent.interfaces.sandbox_check:main"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]
