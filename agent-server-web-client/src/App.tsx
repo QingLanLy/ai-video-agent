@@ -71,7 +71,7 @@ const STAGES: Array<{
   { key: "BUILDING", label: "生成视频工程", detail: "构建画面与场景内容" },
   { key: "PROJECT_READY", label: "检查工程", detail: "确认场景结构完整" },
   { key: "VALIDATING", label: "校验内容", detail: "检查生成结果是否可用" },
-  { key: "RENDERING", label: "生成预览", detail: "准备视频预览内容" },
+  { key: "PREVIEW_READY", label: "本地预览", detail: "有声工程已可在 Studio 中打开" },
   { key: "COMPLETED", label: "任务完成", detail: "视频工程已准备就绪" },
 ];
 

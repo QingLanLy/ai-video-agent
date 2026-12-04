@@ -9,7 +9,7 @@ export type WorkflowStage =
   | "BUILDING"
   | "PROJECT_READY"
   | "VALIDATING"
-  | "RENDERING"
+  | "PREVIEW_READY"
   | "COMPLETED"
   | "FAILED";
 
@@ -29,6 +29,7 @@ export type VideoWorkflowState = {
   project_state_path?: string | null;
   output_path?: string | null;
   scene_count?: number;
+  timeline_duration_seconds?: number;
   errors?: string[];
   [key: string]: unknown;
 };

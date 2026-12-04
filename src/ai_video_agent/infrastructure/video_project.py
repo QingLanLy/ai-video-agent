@@ -4,7 +4,7 @@
 它专门处理普通 Python 更擅长的两类事情：
 
 1. 在生成前安全地准备固定输出目录；
-2. 在生成后按照 VideoSpec 精确检查真实文件。
+2. 在生成后按照 VideoSpec 和音频清单精确检查真实文件。
 """
 
 import json
@@ -13,8 +13,14 @@ import shutil
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
+from ai_video_agent.domain.audio_manifest import AudioManifest
 from ai_video_agent.domain.schemas import VideoSpec
 from ai_video_agent.domain.video_spec_artifact import parse_video_spec_markdown
+from ai_video_agent.infrastructure.audio_assets import (
+    load_audio_manifest,
+    validate_manifest_against_spec,
+)
+from ai_video_agent.infrastructure.qwen_tts import measure_wav_duration
 from ai_video_agent.infrastructure.run_workspace import RunPaths
 
 
@@ -27,7 +33,7 @@ class VideoProjectSummary:
 
     project_path: str
     scene_ids: tuple[str, ...]
-    duration_seconds: int
+    duration_seconds: float
 
 
 class _TagCollector(HTMLParser):
@@ -86,7 +92,11 @@ def load_video_spec(paths: RunPaths) -> VideoSpec:
     return parse_video_spec_markdown(markdown)
 
 
-def _require_files(spec: VideoSpec, paths: RunPaths) -> None:
+def _require_files(
+    spec: VideoSpec,
+    manifest: AudioManifest,
+    paths: RunPaths,
+) -> None:
     """确认顶层固定文件和每幕场景文件都已落盘。"""
 
     # 这些是每个 HyperFrames 工程都必须拥有的固定文件。
@@ -103,6 +113,10 @@ def _require_files(spec: VideoSpec, paths: RunPaths) -> None:
     required.update(
         paths.video_project / "compositions" / f"{scene.scene_id}.html"
         for scene in spec.scenes
+    )
+    required.update(
+        paths.video_project / "assets" / "audio" / f"{scene.scene_id}.wav"
+        for scene in manifest.scenes
     )
 
     # 错误信息只显示相对于 video-project 的路径，学生更容易在工程树中定位。
@@ -166,7 +180,30 @@ def _float_attr(tag: dict[str, str], name: str, label: str) -> float:
         raise ValueError(f"{label} 缺少有效的 {name}") from error
 
 
-def _validate_index(spec: VideoSpec, paths: RunPaths) -> None:
+def _validate_audio_assets(manifest: AudioManifest, paths: RunPaths) -> None:
+    """确认工程内的 WAV 与当前任务的冻结音频完全一致。"""
+
+    target_root = paths.video_project / "assets" / "audio"
+    expected = {f"{scene.scene_id}.wav" for scene in manifest.scenes}
+    actual = {path.name for path in target_root.iterdir() if path.is_file()}
+    if actual != expected:
+        raise ValueError("视频工程的音频资产集合与清单不一致")
+
+    for scene in manifest.scenes:
+        source = paths.root / scene.audio_path
+        target = target_root / f"{scene.scene_id}.wav"
+        if target.is_symlink() or source.read_bytes() != target.read_bytes():
+            raise ValueError(f"{scene.scene_id} 的工程音频不是当前任务的冻结 WAV")
+        measured = measure_wav_duration(target.read_bytes())
+        if abs(measured - scene.duration_seconds) > 0.001:
+            raise ValueError(f"{scene.scene_id} 的工程音频时长与清单不一致")
+
+
+def _validate_index(
+    spec: VideoSpec,
+    manifest: AudioManifest,
+    paths: RunPaths,
+) -> None:
     """检查顶层 Composition、场景挂载关系和全局时间窗口。"""
 
     source = (paths.video_project / "index.html").read_text(encoding="utf-8")
@@ -186,17 +223,17 @@ def _validate_index(spec: VideoSpec, paths: RunPaths) -> None:
         raise ValueError("index.html 必须有且只有一个 video-root")
     root = roots[0]
 
-    # 本课统一使用 1080×1920 竖屏；顶层时长必须等于 VideoSpec 所有场景的总时长。
+    # 本课统一使用 1080×1920 竖屏；顶层时长必须等于实测音频总时长。
     if root.get("data-width") != "1080" or root.get("data-height") != "1920":
         raise ValueError("video-root 必须使用 1080×1920 画布")
     if (
         abs(
             _float_attr(root, "data-duration", "video-root")
-            - spec.estimated_duration_seconds
+            - manifest.total_duration_seconds
         )
         > 0.01
     ):
-        raise ValueError("video-root 总时长与 VideoSpec 不一致")
+        raise ValueError("video-root 总时长与音频清单不一致")
 
     hosts = [tag for tag in collector.tags if tag.get("data-composition-src")]
 
@@ -206,6 +243,7 @@ def _validate_index(spec: VideoSpec, paths: RunPaths) -> None:
 
     # start 保存“当前场景理论上应该从哪一秒开始”。
     # 它从 0 开始，每检查完一幕就累加该幕时长，因而能发现空隙和重叠。
+    audio_by_id = {scene.scene_id: scene for scene in manifest.scenes}
     start = 0.0
     for scene in spec.scenes:
         expected_src = f"compositions/{scene.scene_id}.html"
@@ -225,18 +263,54 @@ def _validate_index(spec: VideoSpec, paths: RunPaths) -> None:
         classes = set(host.get("class", "").split())
         if "clip" not in classes:
             raise ValueError(f"{scene.scene_id} 的挂载点缺少 clip 类")
+        if host.get("data-track-index") != "1":
+            raise ValueError(f"{scene.scene_id} 必须位于视觉轨道 1")
+        if host.get("data-width") != "1080" or host.get("data-height") != "1920":
+            raise ValueError(f"{scene.scene_id} 的挂载画布必须是 1080×1920")
         if abs(_float_attr(host, "data-start", scene.scene_id) - start) > 0.01:
             raise ValueError(f"{scene.scene_id} 的 data-start 不连续")
 
-        # 容差 0.01 用来吸收浮点数表示误差，不代表可以任意改动时长。
+        expected_duration = audio_by_id[scene.scene_id].duration_seconds
+        if (
+            abs(_float_attr(host, "data-duration", scene.scene_id) - expected_duration)
+            > 0.01
+        ):
+            raise ValueError(f"{scene.scene_id} 的 data-duration 不正确")
+        start += expected_duration
+
+    audio_tags = [tag for tag in collector.tags if tag.get("__tag__") == "audio"]
+    if len(audio_tags) != len(manifest.scenes):
+        raise ValueError("index.html 的配音数量与场景数不一致")
+    audio_ids = [tag.get("id", "") for tag in audio_tags]
+    if "" in audio_ids or len(audio_ids) != len(set(audio_ids)):
+        raise ValueError("每个 audio 必须有唯一且非空的 id")
+
+    start = 0.0
+    for scene in manifest.scenes:
+        matches = [
+            tag for tag in audio_tags if tag.get("id") == f"voice-{scene.scene_id}"
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"index.html 没有唯一配音 voice-{scene.scene_id}")
+        audio = matches[0]
+        if audio.get("src") != f"assets/audio/{scene.scene_id}.wav":
+            raise ValueError(f"{scene.scene_id} 的配音 src 不正确")
+        if "crossorigin" in audio:
+            raise ValueError(f"{scene.scene_id} 的 audio 不得使用 crossorigin")
+        if abs(_float_attr(audio, "data-start", scene.scene_id) - start) > 0.01:
+            raise ValueError(f"{scene.scene_id} 的配音开始时间不正确")
         if (
             abs(
-                _float_attr(host, "data-duration", scene.scene_id)
+                _float_attr(audio, "data-duration", scene.scene_id)
                 - scene.duration_seconds
             )
             > 0.01
         ):
-            raise ValueError(f"{scene.scene_id} 的 data-duration 不正确")
+            raise ValueError(f"{scene.scene_id} 的配音时长不正确")
+        if audio.get("data-track-index") != "2":
+            raise ValueError(f"{scene.scene_id} 的配音必须位于音频轨道 2")
+        if abs(_float_attr(audio, "data-volume", scene.scene_id) - 1.0) > 0.001:
+            raise ValueError(f"{scene.scene_id} 的配音音量必须是 1")
         start += scene.duration_seconds
 
     # 标签解析器只能检查 HTML 结构，时间轴创建和注册位于 JavaScript 中，
@@ -267,7 +341,11 @@ def _visible_text(source: str) -> str:
     return re.sub(r"\s+", "", without_tags)
 
 
-def _validate_scenes(spec: VideoSpec, paths: RunPaths) -> None:
+def _validate_scenes(
+    spec: VideoSpec,
+    manifest: AudioManifest,
+    paths: RunPaths,
+) -> None:
     """逐幕检查 Sub-composition 文件的结构、文字和局部时间轴。"""
 
     compositions = paths.video_project / "compositions"
@@ -279,6 +357,9 @@ def _validate_scenes(spec: VideoSpec, paths: RunPaths) -> None:
     if actual != expected:
         raise ValueError("compositions 中的场景文件与 VideoSpec 不完全一致")
 
+    duration_by_id = {
+        scene.scene_id: scene.duration_seconds for scene in manifest.scenes
+    }
     for scene in spec.scenes:
         path = compositions / f"{scene.scene_id}.html"
         source = path.read_text(encoding="utf-8")
@@ -311,17 +392,17 @@ def _validate_scenes(spec: VideoSpec, paths: RunPaths) -> None:
             raise ValueError(f"{path.name} 的场景根节点不正确")
         root = roots[0]
 
-        # 局部场景和顶层工程使用同一画布尺寸，时长则与当前 scene 契约一致。
+        # 局部场景和顶层工程使用同一画布尺寸，时长服从音频清单。
         if root.get("data-width") != "1080" or root.get("data-height") != "1920":
             raise ValueError(f"{path.name} 必须使用 1080×1920 画布")
         if (
             abs(
                 _float_attr(root, "data-duration", scene.scene_id)
-                - scene.duration_seconds
+                - duration_by_id[scene.scene_id]
             )
             > 0.01
         ):
-            raise ValueError(f"{path.name} 的时长与 VideoSpec 不一致")
+            raise ValueError(f"{path.name} 的时长与真实音频时长不一致")
 
         # 业务文字是否真正进入画面，不能只靠模型在最终消息中声称“已完成”。
         # 本课要求 narration 和所有 text_elements 都出现在 template 的可见文本中。
@@ -332,6 +413,28 @@ def _validate_scenes(spec: VideoSpec, paths: RunPaths) -> None:
         ]
         if missing_text:
             raise ValueError(f"{path.name} 缺少业务文字：" + "、".join(missing_text))
+
+        subtitle_matches = list(
+            re.finditer(
+                r"<(?P<tag>[a-zA-Z][\w:-]*)"
+                r'(?P<attrs>[^>]*\bdata-role=["\']subtitle["\'][^>]*)>'
+                r"(?P<body>.*?)</(?P=tag)>",
+                template,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+        )
+        if len(subtitle_matches) != 1:
+            raise ValueError(f"{path.name} 必须有且只有一个整幕字幕")
+        subtitle = subtitle_matches[0]
+        subtitle_attrs = subtitle.group("attrs").lower()
+        if any(
+            name in subtitle_attrs
+            for name in ("data-start", "data-duration", "data-hidden")
+        ):
+            raise ValueError(f"{path.name} 的整幕字幕不得设置局部时间窗口")
+        subtitle_text = _visible_text(subtitle.group("body"))
+        if re.sub(r"\s+", "", scene.narration) not in subtitle_text:
+            raise ValueError(f"{path.name} 的整幕字幕与 narration 不一致")
 
         # 每幕的注册键必须就是它自己的 scene_id，否则顶层无法找到正确的局部时间轴。
         if not re.search(
@@ -354,6 +457,8 @@ def _validate_report(spec: VideoSpec, paths: RunPaths) -> None:
     missing = [scene.scene_id for scene in spec.scenes if scene.scene_id not in report]
     if missing:
         raise ValueError("build-report.md 缺少场景：" + "、".join(missing))
+    if "audio-manifest.json" not in report:
+        raise ValueError("build-report.md 没有记录音频清单输入")
 
     # 本课禁止 Agent 执行 CLI 和渲染，因此报告必须明确留下“未执行”的边界，
     # 而不能让学生误以为工程已经通过 HyperFrames check 或已经渲染。
@@ -367,10 +472,13 @@ def validate_video_project(paths: RunPaths) -> VideoProjectSummary:
     # 验收顺序从“输入契约”到“文件存在”，再到“文件内容正确”。
     # 前一步不通过就立即抛错，避免后面出现更难理解的连锁错误。
     spec = load_video_spec(paths)
-    _require_files(spec, paths)
+    manifest = load_audio_manifest(run_id=paths.root.name)
+    validate_manifest_against_spec(manifest, spec)
+    _require_files(spec, manifest, paths)
+    _validate_audio_assets(manifest, paths)
     _validate_configuration(paths)
-    _validate_index(spec, paths)
-    _validate_scenes(spec, paths)
+    _validate_index(spec, manifest, paths)
+    _validate_scenes(spec, manifest, paths)
     _validate_report(spec, paths)
 
     # 只有上面所有检查都没有抛出异常，才会返回这份摘要。
@@ -378,5 +486,5 @@ def validate_video_project(paths: RunPaths) -> VideoProjectSummary:
     return VideoProjectSummary(
         project_path=str(paths.video_project),
         scene_ids=tuple(scene.scene_id for scene in spec.scenes),
-        duration_seconds=spec.estimated_duration_seconds,
+        duration_seconds=manifest.total_duration_seconds,
     )

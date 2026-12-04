@@ -12,14 +12,19 @@ from ai_video_agent.infrastructure.run_workspace import resolve_run_paths
 
 
 def begin_project_build(state: Mapping[str, object]) -> dict[str, object]:
-    """在长时间 Agent 调用前记录 BUILDING 阶段。"""
+    """音频契约完整后，再进入长时间 Agent 调用。"""
 
     if state.get("stage") == "FAILED":
         return {}
-    if not state.get("video_spec_path"):
+    missing = [
+        name
+        for name in ("video_spec_path", "audio_manifest_path", "audio_paths")
+        if not state.get(name)
+    ]
+    if state.get("stage") != "AUDIO_READY" or missing:
         return {
             "stage": "FAILED",
-            "errors": ["不能开始生成视频工程：状态中缺少 video_spec_path"],
+            "errors": ["不能开始生成最终视频工程：" "必须先生成完整音频清单和逐幕 WAV"],
         }
     return {"stage": "BUILDING"}
 
@@ -56,6 +61,7 @@ def build_video_project(
         return {
             "stage": "PROJECT_READY",
             "project_path": summary.project_path,
+            "timeline_duration_seconds": summary.duration_seconds,
         }
     except Exception as error:
         # 这里是 Agent/文件系统与 LangGraph 的边界。不论底层是模型调用失败、

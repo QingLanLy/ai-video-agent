@@ -11,21 +11,30 @@ from ai_video_agent.application.project_nodes import (
     begin_project_build,
     build_video_project,
 )
-from ai_video_agent.domain.design_choice import DesignChoiceResponse, resolve_design
-from ai_video_agent.domain.schemas import DesignInterruptPayload, VideoWorkflowInput
+from ai_video_agent.domain.design_choice import (
+    DesignChoiceResponse,
+    resolve_design,
+)
+from ai_video_agent.domain.schemas import (
+    DesignInterruptPayload,
+    VideoWorkflowInput,
+)
 from ai_video_agent.domain.video_spec_artifact import parse_video_spec_markdown
-from ai_video_agent.infrastructure.audio_assets import load_audio_manifest, validate_manifest_against_spec
-from ai_video_agent.infrastructure.storage import (
-    render_demo,
-    save_design_artifact,
-    save_project_state,
-    save_script_artifact,
+from ai_video_agent.infrastructure.audio_assets import (
+    load_audio_manifest,
+    validate_manifest_against_spec,
 )
 from ai_video_agent.infrastructure.run_workspace import (
     create_run_id,
     prepare_run_workspace,
     resolve_run_paths,
 )
+from ai_video_agent.infrastructure.storage import (
+    save_design_artifact,
+    save_project_state,
+    save_script_artifact,
+)
+from ai_video_agent.infrastructure.video_project import validate_video_project
 
 Stage = Literal[
     "RECEIVED",
@@ -36,7 +45,7 @@ Stage = Literal[
     "BUILDING",
     "PROJECT_READY",
     "VALIDATING",
-    "RENDERING",
+    "PREVIEW_READY",
     "COMPLETED",
     "FAILED",
 ]
@@ -58,14 +67,16 @@ class VideoState(TypedDict, total=False):
     audio_manifest_path: str | None
     audio_paths: list[str]
     project_path: str | None
+    timeline_duration_seconds: float
     output_path: str | None
     stage: Stage
     errors: list[str]
 
-def _read_thread_id(config: RunnableConfig) -> str:
-    """读取Agent Server写入运行配置真实的Thread ID。"""
-    configurable = config.get("configurable", {})
 
+def _read_thread_id(config: RunnableConfig) -> str:
+    """读取 Agent Server 写入运行配置的真实 Thread ID。"""
+
+    configurable = config.get("configurable", {})
     if not isinstance(configurable, Mapping):
         raise ValueError("运行配置中缺少 configurable")
     thread_id = configurable.get("thread_id")
@@ -73,11 +84,12 @@ def _read_thread_id(config: RunnableConfig) -> str:
         raise ValueError("运行配置中缺少 thread_id")
     return thread_id
 
+
 def initialize_run(
     state: VideoState,
-    config: RunnableConfig
+    config: RunnableConfig,
 ) -> dict[str, object]:
-    """由服务端生成业务 run_id，并初始化内部状态。"""
+    """绑定 Thread，生成业务 run_id，并初始化内部状态。"""
 
     run_id = create_run_id()
     initial_state: dict[str, object] = {
@@ -94,6 +106,7 @@ def initialize_run(
         "audio_manifest_path": None,
         "audio_paths": [],
         "project_path": None,
+        "timeline_duration_seconds": 0.0,
         "output_path": None,
         "stage": "RECEIVED",
         "errors": [],
@@ -108,6 +121,7 @@ def initialize_run(
             "stage": "FAILED",
             "errors": [f"创建独立运行目录失败：{error}"],
         }
+
 
 DESIGN_INTERRUPT_PAYLOAD = DesignInterruptPayload(
     question="你想怎样设计这个视频？",
@@ -124,41 +138,46 @@ DESIGN_INTERRUPT_PAYLOAD = DesignInterruptPayload(
         },
     ],
     instruction=(
-        "默认设计只提交design_source,自定义设计还要提交design_markdown"
-        "它会在默认设计上覆盖允许的字段。"
+        "默认设计只提交 design_source；自定义设计还要提交 "
+        "design_markdown，它会在默认设计上覆盖允许的字段。"
     ),
     response_schema=DesignChoiceResponse.model_json_schema(),
 ).model_dump(mode="json")
 
+
 def mark_waiting_for_design(state: VideoState) -> dict[str, object]:
     """在进入中断节点前，先写入可观察的等待阶段。"""
+
     if state["stage"] == "FAILED":
         return {}
     return {"stage": "WAITING_FOR_DESIGN"}
 
+
 def request_design_choice(state: VideoState) -> dict[str, object]:
-    """暂停Graph。把稳定的设计选择问题交给外部客户端。"""
+    """暂停 Graph，把稳定的设计选择问题交给外部客户端。"""
+
     if state["stage"] == "FAILED":
         return {}
     answer = interrupt(
         DESIGN_INTERRUPT_PAYLOAD,
-        response_schema=DesignChoiceResponse
+        response_schema=DesignChoiceResponse,
     )
     choice = DesignChoiceResponse.model_validate(answer)
     return {
         "design_source": choice.design_source,
-        "custom_design_markdown": choice.design_markdown
+        "custom_design_markdown": choice.design_markdown,
     }
 
+
 def prepare_design(state: VideoState) -> dict[str, object]:
-    """假节点：表示设计已经准备好了。"""
+    """将恢复答案合并为当前运行专属的完整 design.md。"""
+
     if state["stage"] == "FAILED":
         return {}
-
     if state["design_source"] == "pending":
         return {
             "stage": "FAILED",
-            "errors": ["尚未提交设计选择，不能继续生成VideoSpec。"]
+            "errors": ["尚未提交设计选择，不能继续生成 VideoSpec。"],
         }
     try:
         choice = DesignChoiceResponse(
@@ -168,30 +187,36 @@ def prepare_design(state: VideoState) -> dict[str, object]:
         design_markdown = resolve_design(choice)
         saved = save_design_artifact(
             design_markdown,
-            run_id=state["run_id"]
+            run_id=state["run_id"],
         )
-        if saved.get("state") == "FAILED":
+        if saved.get("stage") == "FAILED":
             return saved
-        return {
-            **saved,
-            "stage": "DESIGN_READY"
-        }
+        return {**saved, "stage": "DESIGN_READY"}
     except (KeyError, OSError, ValueError) as error:
         return {
             "stage": "FAILED",
-            "errors": [f"准备设计失败: {error}"]
+            "errors": [f"准备设计失败：{error}"],
         }
 
 
 def complete_demo(state: VideoState) -> dict[str, object]:
-    """假节点：接收用户请求，更新工作流状态"""
+    """有声工程已可交给本地 Studio 预览。"""
     if state["stage"] == "FAILED":
         return {}
     return {"stage": "COMPLETED"}
 
 
+def mark_local_preview_ready(state: VideoState) -> dict[str, object]:
+    """记录工程可本地预览，但不在 Agent Server 内启动长驻进程。"""
+
+    if state["stage"] == "FAILED":
+        return {}
+    print("[preview] 有声工程已准备好，可在本地进入工程目录执行 npm run dev")
+    return {"stage": "PREVIEW_READY"}
+
+
 def validate_demo(state: VideoState) -> dict[str, object]:
-    """检查下游占位阶段需要的产物路径是否已经准备好。"""
+    """检查场景、字幕、配音和真实时间轴是否完全对齐。"""
 
     if state["stage"] == "FAILED":
         return {}
@@ -213,19 +238,30 @@ def validate_demo(state: VideoState) -> dict[str, object]:
             "stage": "FAILED",
             "errors": [f"工作流产物检查失败，缺少：{', '.join(missing)}"],
         }
-    
+
     try:
         run_id = state["run_id"]
         paths = resolve_run_paths(run_id)
         if state["audio_manifest_path"] != str(paths.audio_manifest):
             raise ValueError("状态中的音频清单不属于当前任务")
+        if state["project_path"] != str(paths.video_project):
+            raise ValueError("状态中的视频工程不属于当前任务")
         spec = parse_video_spec_markdown(paths.video_spec.read_text(encoding="utf-8"))
         manifest = load_audio_manifest(run_id=run_id)
         validate_manifest_against_spec(manifest, spec)
+        summary = validate_video_project(paths)
+        if (
+            abs(
+                float(state.get("timeline_duration_seconds", 0.0))
+                - summary.duration_seconds
+            )
+            > 0.001
+        ):
+            raise ValueError("状态中的时间轴总时长与工程不一致")
     except (OSError, ValueError) as error:
         return {
             "stage": "FAILED",
-            "errors": [f"音频产物检查失败：{error}"],
+            "errors": [f"有声视频工程检查失败：{error}"],
         }
     return {"stage": "VALIDATING"}
 
@@ -235,7 +271,7 @@ def route_after_validation(state: VideoState) -> str:
 
     if state["stage"] == "FAILED" or state["errors"]:
         return "fail_demo"
-    return "render_demo"
+    return "mark_local_preview_ready"
 
 
 def fail_demo(state: VideoState) -> dict[str, object]:
@@ -260,7 +296,7 @@ def build_demo_graph(*, checkpointer=None):
     builder.add_node("begin_project_build", begin_project_build)
     builder.add_node("build_project", build_video_project)
     builder.add_node("validate_demo", validate_demo)
-    builder.add_node("render_demo", render_demo)
+    builder.add_node("mark_local_preview_ready", mark_local_preview_ready)
     builder.add_node("complete_demo", complete_demo)
     builder.add_node("fail_demo", fail_demo)
     builder.add_node("save_final_state", save_project_state)
@@ -281,11 +317,11 @@ def build_demo_graph(*, checkpointer=None):
         "validate_demo",
         route_after_validation,
         {
-            "render_demo": "render_demo",
+            "mark_local_preview_ready": "mark_local_preview_ready",
             "fail_demo": "fail_demo",
         },
     )
-    builder.add_edge("render_demo", "complete_demo")
+    builder.add_edge("mark_local_preview_ready", "complete_demo")
     builder.add_edge("complete_demo", "save_final_state")
     builder.add_edge("fail_demo", "save_final_state")
     builder.add_edge("save_final_state", END)
