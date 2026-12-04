@@ -14,6 +14,8 @@ export type WorkflowStage =
   | "WAITING_FOR_REVIEW"
   | "REVISING"
   | "APPROVED"
+  | "RENDERING"
+  | "COMPLETED"
   | "FAILED";
 
 export type VideoWorkflowInput = { script: string };
@@ -34,6 +36,7 @@ export type VideoWorkflowState = {
   scene_count?: number;
   timeline_duration_seconds?: number;
   sandbox_review_report_path?: string | null;
+  sandbox_render_report_path?: string | null;
   review_snapshot_paths?: string[];
   review_decision?:
     | "pending"
@@ -200,6 +203,17 @@ export function reviewAssetUrl(
     throw new Error("审核截图路径不合法。");
   }
   return `/review-assets/${runId}/${filename}?revision=${reviewCount}`;
+}
+
+export function finalVideoUrl(runId: string, outputPath: string): string {
+  const normalized = outputPath.replaceAll("\\", "/");
+  if (
+    !/^[0-9a-f]{32}$/.test(runId) ||
+    !normalized.endsWith(`/var/runs/${runId}/video-project/output/final.mp4`)
+  ) {
+    throw new Error("最终视频路径不合法。");
+  }
+  return `/final-assets/${runId}/final.mp4`;
 }
 
 async function createThread(): Promise<string> {
@@ -376,7 +390,7 @@ export async function resumeReviewWorkflow(
     },
     handlers,
   );
-  const expected = ["WAITING_FOR_REVIEW", "APPROVED", "FAILED"];
+  const expected = ["WAITING_FOR_REVIEW", "COMPLETED", "FAILED"];
   if (!report.state.stage || !expected.includes(report.state.stage)) {
     throw new Error("审核决定后的工作流没有进入预期阶段。");
   }

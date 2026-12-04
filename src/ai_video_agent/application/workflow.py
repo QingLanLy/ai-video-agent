@@ -33,10 +33,12 @@ from ai_video_agent.infrastructure.run_workspace import (
     prepare_run_workspace,
     resolve_run_paths,
 )
+from ai_video_agent.infrastructure.sandbox_render import format_render_failure, run_sandbox_render
 from ai_video_agent.infrastructure.sandbox_review import format_review_failure, run_sandbox_review
 from ai_video_agent.infrastructure.storage import (
     save_design_artifact,
     save_project_state,
+    save_sandbox_render_report,
     save_sandbox_review_report,
     save_script_artifact,
 )
@@ -56,6 +58,7 @@ Stage = Literal[
     "WAITING_FOR_REVIEW",
     "REVISING",
     "APPROVED",
+    "RENDERING",
     "COMPLETED",
     "FAILED",
 ]
@@ -84,6 +87,7 @@ class VideoState(TypedDict, total=False):
     review_decision: Literal["pending", "approve", "request_revision"]
     review_feedback: str | None
     review_count: int
+    sandbox_render_report_path: str | None
     output_path: str | None
     stage: Stage
     errors: list[str]
@@ -129,6 +133,7 @@ def initialize_run(
         "review_decision": "pending",
         "review_feedback": None,
         "review_count": 0,
+        "sandbox_render_report_path": None,
         "output_path": None,
         "stage": "RECEIVED",
         "errors": [],
@@ -367,7 +372,7 @@ REVIEW_OPTIONS = [
     ReviewDecisionOption(
         value="approve",
         label="通过审核",
-        description="锁定当前工程，交给下一阶段最终渲染。",
+        description="锁定当前工程，并在新的短命沙箱中执行最终渲染。",
     ),
     ReviewDecisionOption(
         value="request_revision",
@@ -451,7 +456,7 @@ def begin_revision(state: VideoState) -> dict[str, object]:
 
 
 def approve_project(state: VideoState) -> dict[str, object]:
-    """锁定人工审核结果；下一阶段将从这个节点接入最终渲染。"""
+    """锁定人工审核结果，只有这个状态可以进入最终渲染。"""
 
     if state.get("review_decision") != "approve":
         return {
@@ -459,6 +464,85 @@ def approve_project(state: VideoState) -> dict[str, object]:
             "errors": ["未收到 approve 决定，不能批准工程。"],
         }
     return {"stage": "APPROVED"}
+
+
+def begin_sandbox_render(state: VideoState) -> dict[str, object]:
+    """在已批准工程上标记最终渲染开始。"""
+
+    if state.get("stage") != "APPROVED":
+        return {
+            "stage": "FAILED",
+            "errors": ["只有通过人工审核的工程才能执行最终渲染。"],
+        }
+    if state.get("review_decision") != "approve" or not state.get("project_path"):
+        return {
+            "stage": "FAILED",
+            "errors": ["最终渲染缺少已批准的视频工程。"],
+        }
+    return {
+        "stage": "RENDERING",
+        "sandbox_render_report_path": None,
+        "output_path": None,
+    }
+
+
+def sandbox_render(state: VideoState) -> dict[str, object]:
+    """在独立短命沙箱中生成并下载 final.mp4。"""
+
+    if state.get("stage") != "RENDERING" or not state.get("project_path"):
+        return {
+            "stage": "FAILED",
+            "errors": ["进入最终沙箱渲染前没有可用的已批准工程。"],
+        }
+
+    try:
+        result = run_sandbox_render(Path(str(state["project_path"])))
+        report_path = save_sandbox_render_report(
+            result.to_dict(),
+            run_id=state["run_id"],
+        )
+    except (OSError, ValueError, RuntimeError, SandboxException) as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"OpenSandbox 最终渲染失败：{error}"],
+        }
+
+    for tool in result.tools:
+        print(
+            f"[sandbox_render] {tool.name}: "
+            f"exit_code={tool.exit_code}, {tool.duration_seconds:.3f}s"
+        )
+
+    if not result.ok:
+        return {
+            "stage": "FAILED",
+            "sandbox_render_report_path": report_path,
+            "output_path": None,
+            "errors": [format_render_failure(result)],
+        }
+
+    print(
+        "[sandbox_render] 最终视频已就绪："
+        f"上传 {result.uploaded_file_count} 个文件，"
+        f"输出 {result.output_path}"
+    )
+    return {
+        "stage": "COMPLETED",
+        "sandbox_render_report_path": report_path,
+        "output_path": result.output_path,
+    }
+
+
+def route_after_sandbox_render(state: VideoState) -> str:
+    """只有 final.mp4 和渲染报告都已回到本地才算完成。"""
+
+    if (
+        state.get("stage") == "COMPLETED"
+        and state.get("sandbox_render_report_path")
+        and state.get("output_path")
+    ):
+        return "save_final_state"
+    return "fail_demo"
 
 
 def fail_demo(state: VideoState) -> dict[str, object]:
@@ -473,7 +557,7 @@ def fail_demo(state: VideoState) -> dict[str, object]:
 
 
 def build_demo_graph(*, checkpointer=None):
-    """创建会在设计选择和视频审核处暂停的工作流。"""
+    """创建会暂停两次，审核通过后渲染最终视频的工作流。"""
     builder = StateGraph(VideoState, input_schema=VideoWorkflowInput)
 
     # 节点
@@ -496,6 +580,8 @@ def build_demo_graph(*, checkpointer=None):
     builder.add_node("begin_revision", begin_revision)
     builder.add_node("revise_project", revise_project)
     builder.add_node("approve_project", approve_project)
+    builder.add_node("begin_sandbox_render", begin_sandbox_render)
+    builder.add_node("sandbox_render", sandbox_render)
     builder.add_node("fail_demo", fail_demo)
     builder.add_node("save_final_state", save_project_state)
 
@@ -541,7 +627,16 @@ def build_demo_graph(*, checkpointer=None):
     )
     builder.add_edge("begin_revision", "revise_project")
     builder.add_edge("revise_project", "validate_project")
-    builder.add_edge("approve_project", "save_final_state")
+    builder.add_edge("approve_project", "begin_sandbox_render")
+    builder.add_edge("begin_sandbox_render", "sandbox_render")
+    builder.add_conditional_edges(
+        "sandbox_render",
+        route_after_sandbox_render,
+        {
+            "save_final_state": "save_final_state",
+            "fail_demo": "fail_demo",
+        },
+    )
     builder.add_edge("fail_demo", "save_final_state")
     builder.add_edge("save_final_state", END)
 

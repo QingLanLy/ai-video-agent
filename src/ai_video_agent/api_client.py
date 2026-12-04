@@ -200,7 +200,7 @@ async def resume_review_workflow(
     settings: AgentServerSettings,
     client: Any | None = None,
 ) -> WorkflowReport:
-    """提交审核决定；修改后会再次暂停，通过则停在 APPROVED。"""
+    """提交审核决定；修改后再次暂停，通过则渲染到 COMPLETED。"""
 
     api = client or get_client(url=settings.url, timeout=settings.timeout_seconds)
     run_id, stages, final_state = await _stream_run(
@@ -216,7 +216,7 @@ async def resume_review_workflow(
         stages=stages,
         final_state=final_state,
     )
-    expected = {"WAITING_FOR_REVIEW", "APPROVED", "FAILED"}
+    expected = {"WAITING_FOR_REVIEW", "COMPLETED", "FAILED"}
     if report.final_state.get("stage") not in expected:
         raise RuntimeError("审核决定后工作流没有进入预期阶段。")
     return report
@@ -287,6 +287,8 @@ async def async_main() -> None:
     print(f"视频工程：{completed.final_state.get('project_path')}")
     print(f"审核决定：{completed.final_state.get('review_decision')}")
     print(f"视觉修改次数：{completed.final_state.get('review_count')}")
+    print("最终渲染报告：" f"{completed.final_state.get('sandbox_render_report_path')}")
+    print(f"最终视频：{completed.final_state.get('output_path')}")
 
 
 def main() -> None:

@@ -96,6 +96,7 @@ class SandboxSettings(BaseSettings):
     lifetime_seconds: int = Field(default=900, ge=10, le=3600)
     command_timeout_seconds: int = Field(default=60, ge=1, le=300)
     snapshot_timeout_seconds: int = Field(default=180, ge=1, le=600)
+    render_timeout_seconds: int = Field(default=600, ge=1, le=1800)
     
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",

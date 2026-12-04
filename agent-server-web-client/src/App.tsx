@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   createWorkflowInput,
+  finalVideoUrl,
   findDesignInterrupt,
   findReviewInterrupt,
   resumeDesignWorkflow,
@@ -90,6 +91,8 @@ const STAGES: Array<{
   },
   { key: "REVISING", label: "修改视频工程", detail: "根据明确反馈调整本地工程" },
   { key: "APPROVED", label: "审核通过", detail: "工程已锁定，可进入最终渲染" },
+  { key: "RENDERING", label: "最终渲染", detail: "在全新短命沙箱中生成 MP4" },
+  { key: "COMPLETED", label: "生成完成", detail: "最终视频和渲染报告已回到本地" },
 ];
 
 type RequestStatus =
@@ -128,6 +131,8 @@ function App() {
     useState<ReviewDecision>("approve");
   const [reviewFeedback, setReviewFeedback] = useState("");
   const [reviewError, setReviewError] = useState("");
+  const [completedState, setCompletedState] =
+    useState<VideoWorkflowState | null>(null);
   const progressScrollRef = useRef<HTMLDivElement>(null);
 
   const workflowInput = useMemo(() => createWorkflowInput(script), [script]);
@@ -145,6 +150,11 @@ function App() {
       ),
     }));
   }, [businessRunId, reviewPrompt]);
+
+  const completedVideoUrl = useMemo(() => {
+    if (!businessRunId || !completedState?.output_path) return null;
+    return finalVideoUrl(businessRunId, completedState.output_path);
+  }, [businessRunId, completedState]);
 
   function rememberWorkflowState(state: VideoWorkflowState) {
     if (state.run_id) setBusinessRunId(state.run_id);
@@ -210,6 +220,7 @@ function App() {
     setReviewDecision("approve");
     setReviewFeedback("");
     setReviewError("");
+    setCompletedState(null);
 
     try {
       const report = await streamVideoWorkflow(
@@ -326,8 +337,9 @@ function App() {
         setStatus("waiting-review");
         return;
       }
-      if (report.state.stage === "APPROVED") {
+      if (report.state.stage === "COMPLETED" && report.state.output_path) {
         setReviewPrompt(null);
+        setCompletedState(report.state);
         setStatus("success");
         return;
       }
@@ -358,6 +370,7 @@ function App() {
     setReviewDecision("approve");
     setReviewFeedback("");
     setReviewError("");
+    setCompletedState(null);
   }
 
   return (
@@ -657,14 +670,44 @@ function App() {
               </Card>
             )}
 
-            {status === "success" && (
-              <Alert className="mt-6 border-emerald-200 bg-emerald-50">
-                <ShieldCheck className="size-4 text-emerald-700" />
-                <AlertTitle>视频工程已通过人工审核</AlertTitle>
-                <AlertDescription>
-                  当前快照停在 APPROVED。下一阶段会从这里创建新的短命沙箱并渲染最终 MP4。
-                </AlertDescription>
-              </Alert>
+            {status === "success" && completedState && completedVideoUrl && (
+              <Card className="mt-6 overflow-hidden border-emerald-200 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
+                <CardHeader className="border-b bg-emerald-50/80">
+                  <CardTitle className="flex items-center gap-2 text-emerald-900">
+                    <ShieldCheck className="size-5" />
+                    最终视频已生成
+                  </CardTitle>
+                  <CardDescription>
+                    已批准工程在独立短命沙箱中渲染完成。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-5 pt-6">
+                  <div className="mx-auto max-w-sm overflow-hidden rounded-2xl bg-slate-950 shadow-lg">
+                    <video
+                      controls
+                      preload="metadata"
+                      src={completedVideoUrl}
+                      className="aspect-[9/16] w-full object-contain"
+                    >
+                      当前浏览器不支持播放 MP4。
+                    </video>
+                  </div>
+                  <div className="grid gap-3 rounded-xl border bg-slate-50 p-4 text-sm sm:grid-cols-2">
+                    <div>
+                      <p className="font-medium text-slate-900">最终视频</p>
+                      <p className="mt-1 break-all text-xs leading-5 text-slate-600">
+                        {completedState.output_path}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900">沙箱渲染报告</p>
+                      <p className="mt-1 break-all text-xs leading-5 text-slate-600">
+                        {completedState.sandbox_render_report_path}
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
             )}
           </div>
 

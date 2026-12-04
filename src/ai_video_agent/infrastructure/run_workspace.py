@@ -28,6 +28,8 @@ class RunPaths:
     reports_root: Path
     review_root: Path
     sandbox_review_report: Path
+    sandbox_render_report: Path
+    final_video: Path
     skills: Path
     video_project_skill: Path
 
@@ -55,6 +57,8 @@ def resolve_run_paths(run_id: str) -> RunPaths:
         reports_root=root / "reports",
         review_root=root / "review",
         sandbox_review_report=root / "reports" / "sandbox-review.json",
+        sandbox_render_report=root / "reports" / "sandbox-render.json",
+        final_video=root / "video-project" / "output" / "final.mp4",
         skills=root / "skills",
         video_project_skill=root / "skills" / "video-project" / "SKILL.md",
     )
