@@ -17,6 +17,7 @@ from ai_video_agent.config.settings import (
 )
 from ai_video_agent.domain.design_choice import DesignChoiceResponse
 from ai_video_agent.domain.schemas import VideoWorkflowInput
+from ai_video_agent.domain.video_review import ReviewDecisionResponse
 
 DEFAULT_SCRIPT = (
     "一个可观察的 Agent 工作流，会把任务拆成明确阶段。"
@@ -160,14 +161,14 @@ async def submit_video_workflow(
     return report
 
 
-async def resume_video_workflow(
+async def resume_design_workflow(
     thread_id: str,
     choice: DesignChoiceResponse,
     *,
     settings: AgentServerSettings,
     client: Any | None = None,
 ) -> WorkflowReport:
-    """使用 Command(resume=...) 在原 Thread 上启动第二次 Run。"""
+    """提交设计选择，让原 Thread 继续运行到视频审核。"""
 
     api = client or get_client(url=settings.url, timeout=settings.timeout_seconds)
     run_id, stages, final_state = await _stream_run(
@@ -183,8 +184,41 @@ async def resume_video_workflow(
         stages=stages,
         final_state=final_state,
     )
-    if report.final_state.get("stage") not in {"REVIEW_READY", "FAILED"}:
-        raise RuntimeError("恢复后工作流没有进入终态。")
+    if report.final_state.get("stage") not in {"WAITING_FOR_REVIEW", "FAILED"}:
+        raise RuntimeError("设计选择后工作流没有进入视频审核。")
+    if report.final_state.get(
+        "stage"
+    ) == "WAITING_FOR_REVIEW" and not report.thread_state.get("interrupts"):
+        raise RuntimeError("Thread State 中没有视频审核中断。")
+    return report
+
+
+async def resume_review_workflow(
+    thread_id: str,
+    decision: ReviewDecisionResponse,
+    *,
+    settings: AgentServerSettings,
+    client: Any | None = None,
+) -> WorkflowReport:
+    """提交审核决定；修改后会再次暂停，通过则停在 APPROVED。"""
+
+    api = client or get_client(url=settings.url, timeout=settings.timeout_seconds)
+    run_id, stages, final_state = await _stream_run(
+        api,
+        thread_id=thread_id,
+        graph_id=settings.graph_id,
+        command={"resume": decision.model_dump(exclude_none=True)},
+    )
+    report = await _read_report(
+        api,
+        thread_id=thread_id,
+        agent_run_id=run_id,
+        stages=stages,
+        final_state=final_state,
+    )
+    expected = {"WAITING_FOR_REVIEW", "APPROVED", "FAILED"}
+    if report.final_state.get("stage") not in expected:
+        raise RuntimeError("审核决定后工作流没有进入预期阶段。")
     return report
 
 
@@ -217,9 +251,23 @@ async def async_main() -> None:
         print(f"第一次 Agent Server Run ID：{paused.agent_run_id}")
         print(f"业务 Run ID：{business_run_id}")
         print("已在设计选择处暂停，现在恢复原 Thread……")
-        completed = await resume_video_workflow(
+        review_pending = await resume_design_workflow(
             paused.thread_id,
             choice,
+            settings=settings,
+        )
+        if review_pending.final_state.get("stage") == "FAILED":
+            raise RuntimeError("视频审核材料生成失败。")
+        print(f"第二次 Agent Server Run ID：{review_pending.agent_run_id}")
+        print(
+            "沙箱审核报告："
+            f"{review_pending.final_state.get('sandbox_review_report_path')}"
+        )
+        print(f"审核截图：{review_pending.final_state.get('review_snapshot_paths')}")
+        print("已在视频审核处暂停，终端示例选择通过……")
+        completed = await resume_review_workflow(
+            paused.thread_id,
+            ReviewDecisionResponse(decision="approve"),
             settings=settings,
         )
     except (OSError, ValidationError) as error:
@@ -229,7 +277,7 @@ async def async_main() -> None:
 
     if completed.final_state.get("run_id") != business_run_id:
         raise SystemExit("恢复后业务 Run ID 发生变化。")
-    print(f"第二次 Agent Server Run ID：{completed.agent_run_id}")
+    print(f"第三次 Agent Server Run ID：{completed.agent_run_id}")
     print(f"最终阶段：{completed.final_state.get('stage')}")
     print(f"当前 Thread 的 Run 数：{len(completed.runs)}")
     print(f"设计文件：{completed.final_state.get('design_path')}")
@@ -237,6 +285,8 @@ async def async_main() -> None:
     print(f"音频清单：{completed.final_state.get('audio_manifest_path')}")
     print(f"逐幕音频：{completed.final_state.get('audio_paths')}")
     print(f"视频工程：{completed.final_state.get('project_path')}")
+    print(f"审核决定：{completed.final_state.get('review_decision')}")
+    print(f"视觉修改次数：{completed.final_state.get('review_count')}")
 
 
 def main() -> None:

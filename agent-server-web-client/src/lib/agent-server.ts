@@ -11,7 +11,9 @@ export type WorkflowStage =
   | "VALIDATING"
   | "REVIEWING"
   | "REVIEW_READY"
-  | "COMPLETED"
+  | "WAITING_FOR_REVIEW"
+  | "REVISING"
+  | "APPROVED"
   | "FAILED";
 
 export type VideoWorkflowInput = { script: string };
@@ -31,6 +33,14 @@ export type VideoWorkflowState = {
   output_path?: string | null;
   scene_count?: number;
   timeline_duration_seconds?: number;
+  sandbox_review_report_path?: string | null;
+  review_snapshot_paths?: string[];
+  review_decision?:
+    | "pending"
+    | "approve"
+    | "request_revision";
+  review_feedback?: string | null;
+  review_count?: number;
   errors?: string[];
   [key: string]: unknown;
 };
@@ -50,6 +60,34 @@ export type DesignInterruptPayload = {
   version: 1;
   question: string;
   options: DesignChoiceOption[];
+  instruction: string;
+  response_schema: Record<string, unknown>;
+};
+
+export type ReviewDecision =
+  | "approve"
+  | "request_revision";
+
+export type ReviewDecisionResponse =
+  | { decision: "approve" }
+  | { decision: "request_revision"; feedback: string };
+
+export type ReviewDecisionOption = {
+  value: ReviewDecision;
+  label: string;
+  description: string;
+};
+
+export type ReviewInterruptPayload = {
+  kind: "video_review";
+  version: 1;
+  question: string;
+  report_path: string;
+  snapshot_paths: string[];
+  project_path: string;
+  review_count: number;
+  max_revision_count: 1;
+  options: ReviewDecisionOption[];
   instruction: string;
   response_schema: Record<string, unknown>;
 };
@@ -118,6 +156,22 @@ function isDesignInterrupt(value: unknown): value is DesignInterruptPayload {
   );
 }
 
+function isReviewInterrupt(value: unknown): value is ReviewInterruptPayload {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      "kind" in value &&
+      value.kind === "video_review" &&
+      "version" in value &&
+      value.version === 1 &&
+      "snapshot_paths" in value &&
+      Array.isArray(value.snapshot_paths) &&
+      value.snapshot_paths.length === 4 &&
+      "options" in value &&
+      Array.isArray(value.options),
+  );
+}
+
 export function findDesignInterrupt(
   interrupts: InterruptRecord[],
 ): DesignInterruptPayload | null {
@@ -125,6 +179,27 @@ export function findDesignInterrupt(
     if (isDesignInterrupt(item.value)) return item.value;
   }
   return null;
+}
+
+export function findReviewInterrupt(
+  interrupts: InterruptRecord[],
+): ReviewInterruptPayload | null {
+  for (const item of interrupts) {
+    if (isReviewInterrupt(item.value)) return item.value;
+  }
+  return null;
+}
+
+export function reviewAssetUrl(
+  runId: string,
+  snapshotPath: string,
+  reviewCount: number,
+): string {
+  const filename = snapshotPath.split(/[\\/]/).at(-1);
+  if (!/^[0-9a-f]{32}$/.test(runId) || !filename || !/^frame-\d{2}\.png$/.test(filename)) {
+    throw new Error("审核截图路径不合法。");
+  }
+  return `/review-assets/${runId}/${filename}?revision=${reviewCount}`;
 }
 
 async function createThread(): Promise<string> {
@@ -248,7 +323,7 @@ export async function streamVideoWorkflow(
   return report;
 }
 
-export async function resumeVideoWorkflow(
+export async function resumeDesignWorkflow(
   threadId: string,
   choice: DesignChoiceResponse,
   frontendTaskId: string,
@@ -265,8 +340,51 @@ export async function resumeVideoWorkflow(
     },
     handlers,
   );
-  if (report.state.stage !== "REVIEW_READY" && report.state.stage !== "FAILED") {
-    throw new Error("恢复后的工作流没有进入终态。");
+  if (
+    report.state.stage !== "WAITING_FOR_REVIEW" &&
+    report.state.stage !== "FAILED"
+  ) {
+    throw new Error("设计选择后的工作流没有进入视频审核。");
+  }
+  if (
+    report.state.stage === "WAITING_FOR_REVIEW" &&
+    !findReviewInterrupt(report.interrupts)
+  ) {
+    throw new Error("Thread 已暂停，但没有返回可读取的视频审核问题。");
+  }
+  return report;
+}
+
+export async function resumeReviewWorkflow(
+  threadId: string,
+  decision: ReviewDecisionResponse,
+  frontendTaskId: string,
+  handlers: RunStreamHandlers,
+): Promise<WorkflowReport> {
+  if (decision.decision === "request_revision" && !decision.feedback.trim()) {
+    throw new Error("请填写明确的视觉修改反馈。");
+  }
+  const report = await streamRun(
+    threadId,
+    {
+      command: { resume: decision },
+      metadata: {
+        frontend_task_id: frontendTaskId,
+        resumed: true,
+        review_decision: decision.decision,
+      },
+    },
+    handlers,
+  );
+  const expected = ["WAITING_FOR_REVIEW", "APPROVED", "FAILED"];
+  if (!report.state.stage || !expected.includes(report.state.stage)) {
+    throw new Error("审核决定后的工作流没有进入预期阶段。");
+  }
+  if (
+    report.state.stage === "WAITING_FOR_REVIEW" &&
+    !findReviewInterrupt(report.interrupts)
+  ) {
+    throw new Error("修改后的工作流没有返回新的审核中断。");
   }
   return report;
 }

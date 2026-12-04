@@ -5,9 +5,12 @@ import {
   CircleAlert,
   Clapperboard,
   Clock3,
+  Images,
   LoaderCircle,
+  MessageSquareText,
   Play,
   RotateCcw,
+  ShieldCheck,
 } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -25,11 +28,18 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   createWorkflowInput,
   findDesignInterrupt,
-  resumeVideoWorkflow,
+  findReviewInterrupt,
+  resumeDesignWorkflow,
+  resumeReviewWorkflow,
+  reviewAssetUrl,
   streamVideoWorkflow,
   type DesignChoiceResponse,
   type DesignInterruptPayload,
+  type ReviewDecision,
+  type ReviewDecisionResponse,
+  type ReviewInterruptPayload,
   type WorkflowStage,
+  type VideoWorkflowState,
 } from "@/lib/agent-server";
 
 
@@ -51,7 +61,7 @@ const CUSTOM_DESIGN_EXAMPLE = `# Custom Design Overrides
 - transition: 温和淡入与轻微缩放`;
 
 const STAGES: Array<{
-  key: Exclude<WorkflowStage, "COMPLETED" | "FAILED">;
+  key: Exclude<WorkflowStage, "FAILED">;
   label: string;
   detail: string;
 }> = [
@@ -72,10 +82,23 @@ const STAGES: Array<{
   { key: "PROJECT_READY", label: "检查工程", detail: "确认场景结构完整" },
   { key: "VALIDATING", label: "校验内容", detail: "检查生成结果是否可用" },
   { key: "REVIEWING", label: "沙箱审核", detail: "加载工程并生成固定帧" },
-  { key: "REVIEW_READY", label: "待人工审核", detail: "执行报告和四张截图已就绪" },
+  { key: "REVIEW_READY", label: "整理审核材料", detail: "四张真实截图已回到本地" },
+  {
+    key: "WAITING_FOR_REVIEW",
+    label: "等待视频审核",
+    detail: "任务已暂停，等待通过或一轮修改",
+  },
+  { key: "REVISING", label: "修改视频工程", detail: "根据明确反馈调整本地工程" },
+  { key: "APPROVED", label: "审核通过", detail: "工程已锁定，可进入最终渲染" },
 ];
 
-type RequestStatus = "idle" | "running" | "waiting" | "success" | "error";
+type RequestStatus =
+  | "idle"
+  | "running"
+  | "waiting-design"
+  | "waiting-review"
+  | "success"
+  | "error";
 
 function formatElapsed(seconds: number) {
   const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
@@ -92,16 +115,47 @@ function App() {
   const [errorMessage, setErrorMessage] = useState("");
   const [designPrompt, setDesignPrompt] =
     useState<DesignInterruptPayload | null>(null);
+  const [reviewPrompt, setReviewPrompt] =
+    useState<ReviewInterruptPayload | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [frontendTaskId, setFrontendTaskId] = useState<string | null>(null);
+  const [businessRunId, setBusinessRunId] = useState<string | null>(null);
   const [designSource, setDesignSource] =
     useState<"default" | "custom">("default");
   const [customDesign, setCustomDesign] = useState(CUSTOM_DESIGN_EXAMPLE);
   const [designError, setDesignError] = useState("");
+  const [reviewDecision, setReviewDecision] =
+    useState<ReviewDecision>("approve");
+  const [reviewFeedback, setReviewFeedback] = useState("");
+  const [reviewError, setReviewError] = useState("");
   const progressScrollRef = useRef<HTMLDivElement>(null);
 
   const workflowInput = useMemo(() => createWorkflowInput(script), [script]);
   const scriptLength = Array.from(script.trim()).length;
+  const isWaiting = status === "waiting-design" || status === "waiting-review";
+
+  const reviewImages = useMemo(() => {
+    if (!reviewPrompt || !businessRunId) return [];
+    return reviewPrompt.snapshot_paths.map((snapshotPath) => ({
+      path: snapshotPath,
+      url: reviewAssetUrl(
+        businessRunId,
+        snapshotPath,
+        reviewPrompt.review_count,
+      ),
+    }));
+  }, [businessRunId, reviewPrompt]);
+
+  function rememberWorkflowState(state: VideoWorkflowState) {
+    if (state.run_id) setBusinessRunId(state.run_id);
+    if (!state.stage) return;
+    setCurrentStage(state.stage);
+    setStageHistory((history) =>
+      history.at(-1) === state.stage
+        ? history
+        : [...history, state.stage as WorkflowStage],
+    );
+  }
 
   useEffect(() => {
     if (status !== "running") {
@@ -147,26 +201,22 @@ function App() {
     setStageHistory([]);
     setErrorMessage("");
     setDesignPrompt(null);
+    setReviewPrompt(null);
     setThreadId(null);
+    setBusinessRunId(null);
     setFrontendTaskId(nextFrontendTaskId);
     setDesignSource("default");
     setDesignError("");
+    setReviewDecision("approve");
+    setReviewFeedback("");
+    setReviewError("");
 
     try {
       const report = await streamVideoWorkflow(
         workflowInput,
         nextFrontendTaskId,
         {
-          onState: (state) => {
-            if (state.stage) {
-              setCurrentStage(state.stage);
-              setStageHistory((history) =>
-                history.at(-1) === state.stage
-                  ? history
-                  : [...history, state.stage as WorkflowStage],
-              );
-            }
-          },
+          onState: rememberWorkflowState,
         },
       );
       const finalState = report.state;
@@ -179,11 +229,7 @@ function App() {
         setDesignPrompt(prompt);
         setThreadId(report.threadId);
         setCurrentStage("WAITING_FOR_DESIGN");
-        setStatus("waiting");
-        return;
-      }
-      if (finalState.stage === "REVIEW_READY") {
-        setStatus("success");
+        setStatus("waiting-design");
         return;
       }
       const messages = finalState.errors?.filter(Boolean) ?? [];
@@ -215,25 +261,24 @@ function App() {
     setDesignError("");
     setStatus("running");
     try {
-      const report = await resumeVideoWorkflow(
+      const report = await resumeDesignWorkflow(
         threadId,
         choice,
         frontendTaskId,
         {
-          onState: (state) => {
-            if (state.stage) {
-              setCurrentStage(state.stage);
-              setStageHistory((history) =>
-                history.at(-1) === state.stage
-                  ? history
-                  : [...history, state.stage as WorkflowStage],
-              );
-            }
-          },
+          onState: rememberWorkflowState,
         },
       );
-      if (report.state.stage === "REVIEW_READY") {
-        setStatus("success");
+      if (report.state.stage === "WAITING_FOR_REVIEW") {
+        const prompt = findReviewInterrupt(report.interrupts);
+        if (!prompt) {
+          throw new Error("Thread 已暂停，但没有视频审核上下文。");
+        }
+        setReviewPrompt(prompt);
+        setReviewDecision("approve");
+        setReviewFeedback("");
+        setCurrentStage("WAITING_FOR_REVIEW");
+        setStatus("waiting-review");
         return;
       }
       const messages = report.state.errors?.filter(Boolean) ?? [];
@@ -243,8 +288,56 @@ function App() {
       setDesignError(
         error instanceof Error ? error.message : "提交设计选择失败。",
       );
-      setStatus("waiting");
+      setStatus("waiting-design");
       setCurrentStage("WAITING_FOR_DESIGN");
+    }
+  }
+
+  async function handleReviewResume() {
+    if (!threadId || !frontendTaskId || !reviewPrompt) {
+      setReviewError("缺少可恢复的视频审核 Thread。");
+      return;
+    }
+    if (reviewDecision === "request_revision" && !reviewFeedback.trim()) {
+      setReviewError("请填写具体的视觉修改反馈。");
+      return;
+    }
+
+    const decision: ReviewDecisionResponse =
+      reviewDecision === "request_revision"
+        ? { decision: "request_revision", feedback: reviewFeedback.trim() }
+        : { decision: reviewDecision };
+
+    setReviewError("");
+    setStatus("running");
+    try {
+      const report = await resumeReviewWorkflow(
+        threadId,
+        decision,
+        frontendTaskId,
+        { onState: rememberWorkflowState },
+      );
+      if (report.state.stage === "WAITING_FOR_REVIEW") {
+        const prompt = findReviewInterrupt(report.interrupts);
+        if (!prompt) throw new Error("工作流没有返回新的审核材料。");
+        setReviewPrompt(prompt);
+        setReviewDecision("approve");
+        setReviewFeedback("");
+        setStatus("waiting-review");
+        return;
+      }
+      if (report.state.stage === "APPROVED") {
+        setReviewPrompt(null);
+        setStatus("success");
+        return;
+      }
+      const messages = report.state.errors?.filter(Boolean) ?? [];
+      setErrorMessage(messages.join("\n") || "视频审核恢复失败。");
+      setStatus("error");
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : "提交审核决定失败。");
+      setStatus("waiting-review");
+      setCurrentStage("WAITING_FOR_REVIEW");
     }
   }
 
@@ -255,11 +348,16 @@ function App() {
     setStageHistory([]);
     setErrorMessage("");
     setDesignPrompt(null);
+    setReviewPrompt(null);
     setThreadId(null);
+    setBusinessRunId(null);
     setFrontendTaskId(null);
     setDesignSource("default");
     setCustomDesign(CUSTOM_DESIGN_EXAMPLE);
     setDesignError("");
+    setReviewDecision("approve");
+    setReviewFeedback("");
+    setReviewError("");
   }
 
   return (
@@ -304,7 +402,7 @@ function App() {
                       id="script"
                       value={script}
                       onChange={(event) => setScript(event.target.value)}
-                      disabled={status === "running" || status === "waiting"}
+                      disabled={status === "running" || isWaiting}
                       maxLength={20_000}
                       className="min-h-72 flex-1 resize-none border-slate-200 bg-slate-50/60 text-[15px] leading-7 focus-visible:ring-indigo-500"
                       placeholder="请输入最终中文口播稿……"
@@ -321,7 +419,7 @@ function App() {
                     </Alert>
                   )}
 
-                  {status === "waiting" && designPrompt && (
+                  {status === "waiting-design" && designPrompt && (
                     <Alert className="border-indigo-200 bg-indigo-50/70">
                       <Clock3 className="size-4 text-indigo-600" />
                       <AlertTitle>{designPrompt.question}</AlertTitle>
@@ -391,7 +489,7 @@ function App() {
                     size="lg"
                     className="bg-indigo-600 px-6 hover:bg-indigo-700"
                     disabled={
-                      status === "running" || status === "waiting" || !script.trim()
+                      status === "running" || isWaiting || !script.trim()
                     }
                   >
                     {status === "running" ? (
@@ -399,10 +497,15 @@ function App() {
                         <LoaderCircle className="size-4 animate-spin" />
                         正在生成
                       </>
-                    ) : status === "waiting" ? (
+                    ) : status === "waiting-design" ? (
                       <>
                         <Clock3 className="size-4" />
                         等待设计选择
+                      </>
+                    ) : status === "waiting-review" ? (
+                      <>
+                        <Images className="size-4" />
+                        等待视频审核
                       </>
                     ) : (
                       <>
@@ -411,7 +514,7 @@ function App() {
                       </>
                     )}
                   </Button>
-                  {(status === "error" || status === "success" || status === "waiting") && (
+                  {(status === "error" || status === "success" || isWaiting) && (
                     <Button type="button" variant="outline" onClick={resetTask}>
                       <RotateCcw className="size-4" />
                       新任务
@@ -421,7 +524,148 @@ function App() {
               </form>
             </Card>
 
-            {/* 后续视频预览作为主内容区的第二个独立区块放在这里。 */}
+            {reviewPrompt && (
+              <Card className="mt-6 overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
+                <CardHeader className="border-b bg-slate-50/60">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <CardTitle className="flex items-center gap-2">
+                        <Images className="size-5 text-indigo-600" />
+                        审核视频画面
+                      </CardTitle>
+                      <CardDescription className="mt-2">
+                        {reviewPrompt.question}
+                      </CardDescription>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-indigo-100 px-3 py-1 text-xs font-medium text-indigo-700">
+                      已修改 {reviewPrompt.review_count} / {reviewPrompt.max_revision_count} 轮
+                    </span>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-6 pt-6">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {reviewImages.map((image, index) => (
+                      <a
+                        key={image.path}
+                        href={image.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="group overflow-hidden rounded-xl border bg-slate-950 shadow-sm"
+                      >
+                        <img
+                          src={image.url}
+                          alt={`审核截图 ${index + 1}`}
+                          className="aspect-[9/16] w-full object-contain transition group-hover:scale-[1.01]"
+                        />
+                        <span className="block border-t border-white/10 px-3 py-2 text-center text-xs text-slate-300">
+                          审核帧 {index + 1}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+
+                  <div className="grid gap-3 rounded-xl border bg-slate-50 p-4 text-sm sm:grid-cols-2">
+                    <div>
+                      <p className="font-medium text-slate-900">沙箱执行报告</p>
+                      <p className="mt-1 break-all text-xs leading-5 text-slate-600">
+                        {reviewPrompt.report_path}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900">本地事实工程</p>
+                      <p className="mt-1 break-all text-xs leading-5 text-slate-600">
+                        {reviewPrompt.project_path}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <Label>审核决定</Label>
+                    <div className="grid gap-3 lg:grid-cols-3">
+                      {reviewPrompt.options.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          disabled={status !== "waiting-review"}
+                          onClick={() => {
+                            setReviewDecision(option.value);
+                            setReviewError("");
+                          }}
+                          className={`rounded-xl border p-4 text-left transition disabled:opacity-60 ${
+                            reviewDecision === option.value
+                              ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-100"
+                              : "border-slate-200 bg-white hover:border-indigo-300"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-medium text-slate-900">
+                            {option.value === "approve" ? (
+                              <ShieldCheck className="size-4 text-emerald-600" />
+                            ) : (
+                              <MessageSquareText className="size-4 text-amber-600" />
+                            )}
+                            {option.label}
+                          </span>
+                          <span className="mt-2 block text-xs leading-5 text-slate-600">
+                            {option.description}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {reviewDecision === "request_revision" && (
+                    <div className="space-y-2">
+                      <Label htmlFor="review-feedback">具体修改反馈</Label>
+                      <Textarea
+                        id="review-feedback"
+                        value={reviewFeedback}
+                        onChange={(event) => setReviewFeedback(event.target.value)}
+                        disabled={status !== "waiting-review"}
+                        maxLength={2_000}
+                        className="min-h-32"
+                        placeholder="例如：第二帧的关键词与字幕重叠，请把关键词上移并增加对比度。"
+                      />
+                    </div>
+                  )}
+
+                  {reviewError && (
+                    <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+                      {reviewError}
+                    </p>
+                  )}
+                </CardContent>
+                <CardFooter className="justify-end border-t bg-white py-5">
+                  <Button
+                    type="button"
+                    onClick={handleReviewResume}
+                    disabled={status !== "waiting-review"}
+                    className="bg-indigo-600 hover:bg-indigo-700"
+                  >
+                    {status === "running" ? (
+                      <>
+                        <LoaderCircle className="size-4 animate-spin" />
+                        正在继续工作流
+                      </>
+                    ) : (
+                      <>
+                        <Play className="size-4 fill-current" />
+                        提交审核决定
+                      </>
+                    )}
+                  </Button>
+                </CardFooter>
+              </Card>
+            )}
+
+            {status === "success" && (
+              <Alert className="mt-6 border-emerald-200 bg-emerald-50">
+                <ShieldCheck className="size-4 text-emerald-700" />
+                <AlertTitle>视频工程已通过人工审核</AlertTitle>
+                <AlertDescription>
+                  当前快照停在 APPROVED。下一阶段会从这里创建新的短命沙箱并渲染最终 MP4。
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
 
           <aside className="min-w-0 lg:sticky lg:top-6">
@@ -441,7 +685,7 @@ function App() {
                   {STAGES.map((stage, index) => {
                     const reached = stageHistory.includes(stage.key);
                     const active = currentStage === stage.key && status === "running";
-                    const waiting = currentStage === stage.key && status === "waiting";
+                    const waiting = currentStage === stage.key && isWaiting;
                     return (
                       <div
                         key={stage.key}

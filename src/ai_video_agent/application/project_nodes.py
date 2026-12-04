@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from langchain_core.runnables import RunnableConfig
 
 from ai_video_agent.agents.video_project_agent import generate_video_project
+from ai_video_agent.agents.video_revision_agent import revise_video_project
 from ai_video_agent.infrastructure.run_workspace import resolve_run_paths
 
 
@@ -70,4 +71,37 @@ def build_video_project(
             "stage": "FAILED",
             "project_path": None,
             "errors": [f"生成视频工程失败：{error}"],
+        }
+
+
+def revise_project(
+    state: Mapping[str, object],
+    config: RunnableConfig,
+) -> dict[str, object]:
+    """把人工反馈交给受限 Agent，修改本地视频工程。"""
+
+    if state.get("stage") == "FAILED":
+        return {}
+    if state.get("stage") != "REVISING":
+        return {
+            "stage": "FAILED",
+            "errors": ["视频工程未进入 REVISING 阶段。"],
+        }
+
+    feedback = str(state.get("review_feedback") or "").strip()
+    try:
+        summary = revise_video_project(
+            run_id=str(state["run_id"]),
+            feedback=feedback,
+            config=config,
+        )
+        return {
+            "stage": "PROJECT_READY",
+            "project_path": summary.project_path,
+            "timeline_duration_seconds": summary.duration_seconds,
+        }
+    except Exception as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"根据审核反馈修改工程失败：{error}"],
         }
