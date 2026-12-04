@@ -183,7 +183,7 @@ async def resume_video_workflow(
         stages=stages,
         final_state=final_state,
     )
-    if report.final_state.get("stage") not in {"COMPLETED", "FAILED"}:
+    if report.final_state.get("stage") not in {"REVIEW_READY", "FAILED"}:
         raise RuntimeError("恢复后工作流没有进入终态。")
     return report
 

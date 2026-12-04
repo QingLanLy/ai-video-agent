@@ -8,7 +8,11 @@ description: 根据 video-spec.md、design.md 和 audio-manifest.json，创建�
 ## 任务边界
 
 本 Skill 只负责生成工程文件。不要执行 shell、npm、npx、HyperFrames CLI 或 FFmpeg，
-不要声称已经完成检查、预览或渲染。
+不要声称已经执行 snapshot、preview 或 render。
+
+`/video-spec.md`、`/design.md` 与 `/audio-manifest.json` 是只读业务契约；
+只允许修改 `/video-project/`。上一阶段的
+`/multiscene-demo/` 只用于理解工程契约，不要复制或修改它。
 
 VideoSpec 中的 `duration` 是 TTS 前的规划值。生成最终工程时，
 `audio-manifest.json` 中每幕的 `duration_seconds` 才是唯一时长真值。
@@ -85,6 +89,10 @@ video-root: duration=12
 子目录或占位物。`assets/audio/` 只需建立空目录，WAV 会由外层
 Python 复制。
 
+`vendor/` 不由 Agent 创建。后续沙箱会在断网环境中从镜像复制已锁版的
+`gsap.min.js`，生成审核截图后再把同一文件下载到本地
+`video-project/vendor/gsap.min.js`。
+
 ## `package.json`
 
 固定使用课程沿用的 HyperFrames 版本：
@@ -96,10 +104,9 @@ Python 复制。
   "type": "module",
   "scripts": {
     "dev": "npx --yes hyperframes@0.9.19 preview",
-    "check": "npx --yes hyperframes@0.9.19 check",
     "timeline": "npx --yes hyperframes@0.9.19 timeline --json",
     "snapshot": "npx --yes hyperframes@0.9.19 snapshot --at 2,6,10,14 --output output/snapshots",
-    "render": "npx --yes hyperframes@0.9.19 render --quality draft --fps 30 --strict --output output/preview.mp4"
+    "render": "npx --yes hyperframes@0.9.19 render --quality draft --fps 30 --output output/preview.mp4"
   }
 }
 ```
@@ -170,7 +177,8 @@ output/
     时长之和，最后一幕结束时间等于 `video-root` 的总时长；
 13. 挂载点数量必须与 VideoSpec 和音频清单的场景数完全一致，不要创建
     占位、重复或额外场景；
-14. 在 `<head>` 加载 GSAP 3.15.0；
+14. 在 `<head>` 中使用 `<script src="vendor/gsap.min.js"></script>` 加载
+    GSAP 3.15.0；不得使用 CDN、HTTP URL 或其他网络资源；
 15. 只创建一个 `gsap.timeline({ paused: true })`，并注册到
     `window.__timelines["video-root"]`；
 16. 不把子场景时间轴手动加入顶层时间轴；
@@ -340,7 +348,7 @@ HTML 属性。不能只写进 CSS、JavaScript、注释或 `meta viewport`。旁
 - meta.json
 
 ## Not Executed by Agent
-- HyperFrames check
+- snapshot
 - preview
 - render
 ```
@@ -398,13 +406,13 @@ HTML 属性。不能只写进 CSS、JavaScript、注释或 `meta viewport`。旁
 
 ### 5. 配置与报告
 
-- `package.json` 中 `check`、`dev`、`timeline`、`snapshot`、`render` 五个
+- `package.json` 中 `dev`、`timeline`、`snapshot`、`render` 四个
   脚本都显式使用 `hyperframes@0.9.19`；
 - `hyperframes.json` 的 `authoringSkill` 精确等于 `general-video`；
 - `meta.json` 具有非空字符串 `id` 和 `name`；
 - `build-report.md` 包含 `audio-manifest.json`、全部场景 ID，以及按音频
   清单计算的开始时间和时长；
-- 报告明确记录 HyperFrames check、preview 和 render 尚未由 Agent 执行，
+- 报告明确记录 snapshot、preview 和 render 尚未由 Agent 执行，
   不能伪造成功。
 
 ### 6. 最后一眼检查
@@ -432,4 +440,4 @@ HTML 属性。不能只写进 CSS、JavaScript、注释或 `meta viewport`。旁
 - 顶层 `video-root` 本身明确具有 `data-width="1080"` 和
   `data-height="1920"`，不是由 CSS、viewport 或子场景间接表示；
 - 没有生成目录契约之外的文件、子目录或占位物；
-- 没有执行检查、预览或渲染。
+- 没有执行 snapshot、preview 或 render。

@@ -122,6 +122,27 @@ def save_video_spec_artifact(
         }
 
 
+def save_sandbox_review_report(
+    report: Mapping[str, object],
+    *,
+    run_id: str,
+) -> str:
+    """把审核沙箱的命令、日志和产物路径保存到当前任务。"""
+
+    paths = resolve_run_paths(run_id)
+    content = (
+        json.dumps(
+            dict(report),
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    _write_if_changed(paths.sandbox_review_report, content)
+    return str(paths.sandbox_review_report)
+
+
 def render_demo(state: Mapping[str, object]) -> dict[str, object]:
     """创建文本预览占位文件，模拟渲染完成后的输出路径。"""
 

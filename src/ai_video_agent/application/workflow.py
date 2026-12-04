@@ -1,9 +1,11 @@
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Literal, TypedDict
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
+from opensandbox.exceptions import SandboxException
 
 from ai_video_agent.agents.video_spec_agent import generate_video_spec
 from ai_video_agent.application.audio_nodes import prepare_audio
@@ -29,9 +31,11 @@ from ai_video_agent.infrastructure.run_workspace import (
     prepare_run_workspace,
     resolve_run_paths,
 )
+from ai_video_agent.infrastructure.sandbox_review import format_review_failure, run_sandbox_review
 from ai_video_agent.infrastructure.storage import (
     save_design_artifact,
     save_project_state,
+    save_sandbox_review_report,
     save_script_artifact,
 )
 from ai_video_agent.infrastructure.video_project import validate_video_project
@@ -45,7 +49,8 @@ Stage = Literal[
     "BUILDING",
     "PROJECT_READY",
     "VALIDATING",
-    "PREVIEW_READY",
+    "REVIEWING",
+    "REVIEW_READY",
     "COMPLETED",
     "FAILED",
 ]
@@ -68,6 +73,9 @@ class VideoState(TypedDict, total=False):
     audio_paths: list[str]
     project_path: str | None
     timeline_duration_seconds: float
+    sandbox_review_report_path: str | None
+    review_snapshot_paths: list[str]
+    preview_vendor_path: str | None
     output_path: str | None
     stage: Stage
     errors: list[str]
@@ -107,6 +115,9 @@ def initialize_run(
         "audio_paths": [],
         "project_path": None,
         "timeline_duration_seconds": 0.0,
+        "sandbox_review_report_path": None,
+        "review_snapshot_paths": [],
+        "preview_vendor_path": None,
         "output_path": None,
         "stage": "RECEIVED",
         "errors": [],
@@ -205,17 +216,7 @@ def complete_demo(state: VideoState) -> dict[str, object]:
         return {}
     return {"stage": "COMPLETED"}
 
-
-def mark_local_preview_ready(state: VideoState) -> dict[str, object]:
-    """记录工程可本地预览，但不在 Agent Server 内启动长驻进程。"""
-
-    if state["stage"] == "FAILED":
-        return {}
-    print("[preview] 有声工程已准备好，可在本地进入工程目录执行 npm run dev")
-    return {"stage": "PREVIEW_READY"}
-
-
-def validate_demo(state: VideoState) -> dict[str, object]:
+def validate_project(state: VideoState) -> dict[str, object]:
     """检查场景、字幕、配音和真实时间轴是否完全对齐。"""
 
     if state["stage"] == "FAILED":
@@ -271,7 +272,79 @@ def route_after_validation(state: VideoState) -> str:
 
     if state["stage"] == "FAILED" or state["errors"]:
         return "fail_demo"
-    return "mark_local_preview_ready"
+    return "begin_sandbox_review"
+
+
+
+def begin_sandbox_review(state: VideoState) -> dict[str, object]:
+    """本地契约通过后，进入短命沙箱审核阶段。"""
+
+    if state["stage"] == "FAILED":
+        return {}
+    return {"stage": "REVIEWING"}
+
+
+def sandbox_review(state: VideoState) -> dict[str, object]:
+    """在默认断网的短命沙箱中生成四帧审核截图。"""
+
+    if state["stage"] == "FAILED":
+        return {}
+    if state["stage"] != "REVIEWING" or not state.get("project_path"):
+        return {
+            "stage": "FAILED",
+            "errors": ["进入沙箱审核前没有可用的视频工程。"],
+        }
+
+    try:
+        result = run_sandbox_review(Path(str(state["project_path"])))
+        report_path = save_sandbox_review_report(
+            result.to_dict(),
+            run_id=state["run_id"],
+        )
+    except (OSError, ValueError, RuntimeError, SandboxException) as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"OpenSandbox 工程审核失败：{error}"],
+        }
+
+    for tool in result.tools:
+        print(
+            f"[sandbox_review] {tool.name}: "
+            f"exit_code={tool.exit_code}, {tool.duration_seconds:.3f}s"
+        )
+
+    if not result.ok:
+        return {
+            "stage": "FAILED",
+            "sandbox_review_report_path": report_path,
+            "review_snapshot_paths": [],
+            "preview_vendor_path": None,
+            "errors": [format_review_failure(result)],
+        }
+
+    print(
+        "[sandbox_review] 审核截图已就绪："
+        f"上传 {result.uploaded_file_count} 个文件，"
+        f"下载 {len(result.snapshot_paths)} 张审核截图"
+    )
+    return {
+        "stage": "REVIEW_READY",
+        "sandbox_review_report_path": report_path,
+        "review_snapshot_paths": list(result.snapshot_paths),
+        "preview_vendor_path": result.preview_vendor_path,
+    }
+
+
+def route_after_sandbox_review(state: VideoState) -> str:
+    """只有报告和四张截图都已回到本地，才保存待审核状态。"""
+
+    if (
+        state["stage"] == "REVIEW_READY"
+        and state.get("sandbox_review_report_path")
+        and len(state.get("review_snapshot_paths", [])) == 4
+    ):
+        return "save_final_state"
+    return "fail_demo"
 
 
 def fail_demo(state: VideoState) -> dict[str, object]:
@@ -295,9 +368,9 @@ def build_demo_graph(*, checkpointer=None):
     builder.add_node("prepare_audio", prepare_audio)
     builder.add_node("begin_project_build", begin_project_build)
     builder.add_node("build_project", build_video_project)
-    builder.add_node("validate_demo", validate_demo)
-    builder.add_node("mark_local_preview_ready", mark_local_preview_ready)
-    builder.add_node("complete_demo", complete_demo)
+    builder.add_node("validate_project", validate_project)
+    builder.add_node("begin_sandbox_review", begin_sandbox_review)
+    builder.add_node("sandbox_review", sandbox_review)
     builder.add_node("fail_demo", fail_demo)
     builder.add_node("save_final_state", save_project_state)
 
@@ -312,17 +385,24 @@ def build_demo_graph(*, checkpointer=None):
     builder.add_edge("save_video_spec", "prepare_audio")
     builder.add_edge("prepare_audio", "begin_project_build")
     builder.add_edge("begin_project_build", "build_project")
-    builder.add_edge("build_project", "validate_demo")
+    builder.add_edge("build_project", "validate_project")
     builder.add_conditional_edges(
-        "validate_demo",
+        "validate_project",
         route_after_validation,
         {
-            "mark_local_preview_ready": "mark_local_preview_ready",
+            "begin_sandbox_review": "begin_sandbox_review",
             "fail_demo": "fail_demo",
         },
     )
-    builder.add_edge("mark_local_preview_ready", "complete_demo")
-    builder.add_edge("complete_demo", "save_final_state")
+    builder.add_edge("begin_sandbox_review", "sandbox_review")
+    builder.add_conditional_edges(
+        "sandbox_review",
+        route_after_sandbox_review,
+        {
+            "save_final_state": "save_final_state",
+            "fail_demo": "fail_demo",
+        },
+    )
     builder.add_edge("fail_demo", "save_final_state")
     builder.add_edge("save_final_state", END)
 

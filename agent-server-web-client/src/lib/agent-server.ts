@@ -9,7 +9,8 @@ export type WorkflowStage =
   | "BUILDING"
   | "PROJECT_READY"
   | "VALIDATING"
-  | "PREVIEW_READY"
+  | "REVIEWING"
+  | "REVIEW_READY"
   | "COMPLETED"
   | "FAILED";
 
@@ -264,7 +265,7 @@ export async function resumeVideoWorkflow(
     },
     handlers,
   );
-  if (report.state.stage !== "COMPLETED" && report.state.stage !== "FAILED") {
+  if (report.state.stage !== "REVIEW_READY" && report.state.stage !== "FAILED") {
     throw new Error("恢复后的工作流没有进入终态。");
   }
   return report;

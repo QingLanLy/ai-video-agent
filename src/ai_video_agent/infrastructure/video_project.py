@@ -153,9 +153,9 @@ def _validate_configuration(paths: RunPaths) -> None:
     if not isinstance(scripts, dict):
         raise ValueError("package.json 缺少 scripts")
 
-    # 五个入口命令都必须显式锁定课程指定版本，
+    # 四个入口命令都必须显式锁定课程指定版本，
     # 避免不同时间运行时拉取到不同 CLI 版本，导致行为不可复现。
-    for name in ("check", "dev", "timeline", "snapshot", "render"):
+    for name in ("dev", "timeline", "snapshot", "render"):
         command = scripts.get(name)
         if not isinstance(command, str) or "hyperframes@0.9.19" not in command:
             raise ValueError(f"package.json 的 {name} 没有锁定 HyperFrames 0.9.19")
@@ -208,6 +208,14 @@ def _validate_index(
 
     source = (paths.video_project / "index.html").read_text(encoding="utf-8")
 
+    if re.search(r"https?://", source, flags=re.IGNORECASE):
+        raise ValueError("index.html 不得依赖网络资源")
+    if not re.search(
+        r'<script\b[^>]*\bsrc=["\']vendor/gsap\.min\.js["\'][^>]*>',
+        source,
+        flags=re.IGNORECASE,
+    ):
+        raise ValueError("index.html 必须从 vendor/gsap.min.js 加载 GSAP")
     # 先解析标签属性，后面的检查就不需要用正则表达式猜测 HTML 结构。
     collector = _TagCollector()
     collector.feed(source)
@@ -364,6 +372,9 @@ def _validate_scenes(
         path = compositions / f"{scene.scene_id}.html"
         source = path.read_text(encoding="utf-8")
 
+        if re.search(r"https?://", source, flags=re.IGNORECASE):
+            raise ValueError(f"{path.name} 不得依赖网络资源")
+
         # Sub-composition 必须用 template 封装，让顶层工程可以加载它而不直接污染外层 DOM。
         template_match = re.search(
             r"<template(?:\s[^>]*)?>(.*?)</template>",
@@ -461,9 +472,9 @@ def _validate_report(spec: VideoSpec, paths: RunPaths) -> None:
         raise ValueError("build-report.md 没有记录音频清单输入")
 
     # 本课禁止 Agent 执行 CLI 和渲染，因此报告必须明确留下“未执行”的边界，
-    # 而不能让学生误以为工程已经通过 HyperFrames check 或已经渲染。
-    if "HyperFrames check" not in report or "render" not in report:
-        raise ValueError("build-report.md 没有记录未执行的检查和渲染")
+    # 而不能让学生误以为 Agent 已经生成审核截图或完成最终渲染。
+    if "snapshot" not in report or "render" not in report:
+        raise ValueError("build-report.md 没有记录未执行的截图和渲染")
 
 
 def validate_video_project(paths: RunPaths) -> VideoProjectSummary:

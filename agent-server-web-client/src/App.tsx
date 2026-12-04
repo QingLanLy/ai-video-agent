@@ -51,7 +51,7 @@ const CUSTOM_DESIGN_EXAMPLE = `# Custom Design Overrides
 - transition: 温和淡入与轻微缩放`;
 
 const STAGES: Array<{
-  key: Exclude<WorkflowStage, "FAILED">;
+  key: Exclude<WorkflowStage, "COMPLETED" | "FAILED">;
   label: string;
   detail: string;
 }> = [
@@ -71,8 +71,8 @@ const STAGES: Array<{
   { key: "BUILDING", label: "生成视频工程", detail: "构建画面与场景内容" },
   { key: "PROJECT_READY", label: "检查工程", detail: "确认场景结构完整" },
   { key: "VALIDATING", label: "校验内容", detail: "检查生成结果是否可用" },
-  { key: "PREVIEW_READY", label: "本地预览", detail: "有声工程已可在 Studio 中打开" },
-  { key: "COMPLETED", label: "任务完成", detail: "视频工程已准备就绪" },
+  { key: "REVIEWING", label: "沙箱审核", detail: "加载工程并生成固定帧" },
+  { key: "REVIEW_READY", label: "待人工审核", detail: "执行报告和四张截图已就绪" },
 ];
 
 type RequestStatus = "idle" | "running" | "waiting" | "success" | "error";
@@ -182,7 +182,7 @@ function App() {
         setStatus("waiting");
         return;
       }
-      if (finalState.stage === "COMPLETED") {
+      if (finalState.stage === "REVIEW_READY") {
         setStatus("success");
         return;
       }
@@ -232,7 +232,7 @@ function App() {
           },
         },
       );
-      if (report.state.stage === "COMPLETED") {
+      if (report.state.stage === "REVIEW_READY") {
         setStatus("success");
         return;
       }

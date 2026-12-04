@@ -25,6 +25,9 @@ class RunPaths:
     audio_manifest: Path
     video_project: Path
     preview: Path
+    reports_root: Path
+    review_root: Path
+    sandbox_review_report: Path
     skills: Path
     video_project_skill: Path
 
@@ -49,6 +52,9 @@ def resolve_run_paths(run_id: str) -> RunPaths:
         audio_manifest=root / "audio-manifest.json",
         video_project=root / "video-project",
         preview=root / "video-project" / "output" / "preview.txt",
+        reports_root=root / "reports",
+        review_root=root / "review",
+        sandbox_review_report=root / "reports" / "sandbox-review.json",
         skills=root / "skills",
         video_project_skill=root / "skills" / "video-project" / "SKILL.md",
     )
