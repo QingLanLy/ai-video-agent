@@ -6,25 +6,27 @@ class CourseReview(BaseModel):
     keyword:str = Field(description="统计的关键词")
     keyword_count:int = Field(ge=0, description="关键词出现次数")
 
-class ScriptInput(BaseModel):
-    """所有视频请求共享的口播稿输入。"""
-    script: str = Field(
-        min_length=1, 
+
+class SourceInput(BaseModel):
+    """所有视频请求共享的原始内容输入。"""
+
+    source_text: str = Field(
+        min_length=1,
         max_length=20_000,
-        description="视频脚本内容"
+        description="等待口播稿整理 Agent 处理的原始中文内容",
     )
 
-    @field_validator("script")
+    @field_validator("source_text")
     @classmethod
     def strip_and_reject_blank(cls, value: str) -> str:
         """去除字符串首尾空白并拒绝空字符串"""
         value = value.strip()
         if not value:
-            raise ValueError("口播稿不能只有空白字符")
+            raise ValueError("原始内容不能只有空白字符")
         return value
 
 
-class VideoRequest(ScriptInput):
+class VideoRequest(SourceInput):
     """已经完成设计选择后的业务请求。"""
 
     design_source: Literal["default", "custom"] = Field(
@@ -33,9 +35,10 @@ class VideoRequest(ScriptInput):
     )
 
 
-class VideoWorkflowInput(ScriptInput):
+class VideoWorkflowInput(SourceInput):
     """首次run的公开输入。设计来源由 interrupt中断 后的答案决定。"""
     model_config = ConfigDict(extra="forbid")
+
 
 class DesignChoiceOption(BaseModel):
     """前端/客户端 可以展示的设计选择。"""

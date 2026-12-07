@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Mapping
 
 from ai_video_agent.domain.schemas import VideoSpec
+from ai_video_agent.domain.script_confirmation import ScriptConfirmationResponse
 from ai_video_agent.infrastructure.run_workspace import resolve_run_paths
 
 def _write_if_changed(path: Path, content: str) -> bool:
@@ -26,7 +27,9 @@ def save_script_artifact(state: Mapping[str, object]) -> dict[str, object]:
 
     try:
         paths = resolve_run_paths(str(state["run_id"]))
-        script = str(state["script"]).strip()
+        script = ScriptConfirmationResponse(
+            script=str(state["script"]),
+        ).script
         content = f"# Script\n\n{script}\n"
         changed = _write_if_changed(paths.script, content)
         action = "写入" if changed else "内容没有变化，跳过写入"

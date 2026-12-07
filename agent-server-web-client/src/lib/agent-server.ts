@@ -2,6 +2,9 @@ export const GRAPH_ID = "video_workflow";
 
 export type WorkflowStage =
   | "RECEIVED"
+  | "DRAFTING_SCRIPT"
+  | "WAITING_FOR_SCRIPT_CONFIRMATION"
+  | "SCRIPT_READY"
   | "WAITING_FOR_DESIGN"
   | "DESIGN_READY"
   | "SPEC_READY"
@@ -23,11 +26,15 @@ export type WorkflowStage =
   | "COMPLETED"
   | "FAILED";
 
-export type VideoWorkflowInput = { script: string };
+export type VideoWorkflowInput = { source_text: string };
 
 export type VideoWorkflowState = {
   thread_id?: string;
   run_id?: string;
+  source_text?: string;
+  draft_script?: string | null;
+  draft_script_char_count?: number;
+  script?: string;
   design_source?: "pending" | "default" | "custom";
   stage?: WorkflowStage;
   script_path?: string | null;
@@ -59,6 +66,20 @@ export type VideoWorkflowState = {
   render_attempt?: number;
   errors?: string[];
   [key: string]: unknown;
+};
+
+export type ScriptConfirmationResponse = { script: string };
+
+export type ScriptConfirmationInterruptPayload = {
+  kind: "script_confirmation";
+  version: 1;
+  question: string;
+  draft_script: string;
+  character_count: number;
+  min_characters: 180;
+  max_characters: 360;
+  instruction: string;
+  response_schema: Record<string, unknown>;
 };
 
 export type DesignChoiceResponse =
@@ -132,8 +153,8 @@ type ThreadStateResponse = {
   detail?: string;
 };
 
-export function createWorkflowInput(script: string): VideoWorkflowInput {
-  return { script: script.trim() };
+export function createWorkflowInput(sourceText: string): VideoWorkflowInput {
+  return { source_text: sourceText.trim() };
 }
 
 function parseEventBlock(block: string): StreamEvent | null {
@@ -172,6 +193,25 @@ function isDesignInterrupt(value: unknown): value is DesignInterruptPayload {
   );
 }
 
+function isScriptConfirmationInterrupt(
+  value: unknown,
+): value is ScriptConfirmationInterruptPayload {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      "kind" in value &&
+      value.kind === "script_confirmation" &&
+      "version" in value &&
+      value.version === 1 &&
+      "draft_script" in value &&
+      typeof value.draft_script === "string" &&
+      "min_characters" in value &&
+      value.min_characters === 180 &&
+      "max_characters" in value &&
+      value.max_characters === 360,
+  );
+}
+
 function isReviewInterrupt(value: unknown): value is ReviewInterruptPayload {
   return Boolean(
     value &&
@@ -193,6 +233,15 @@ export function findDesignInterrupt(
 ): DesignInterruptPayload | null {
   for (const item of interrupts) {
     if (isDesignInterrupt(item.value)) return item.value;
+  }
+  return null;
+}
+
+export function findScriptConfirmationInterrupt(
+  interrupts: InterruptRecord[],
+): ScriptConfirmationInterruptPayload | null {
+  for (const item of interrupts) {
+    if (isScriptConfirmationInterrupt(item.value)) return item.value;
   }
   return null;
 }
@@ -235,7 +284,7 @@ async function createThread(): Promise<string> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       graph_id: GRAPH_ID,
-      metadata: { __name__: "视频生成", workflow_stage: "design_selection" },
+      metadata: { __name__: "视频生成", workflow_stage: "script_drafting" },
     }),
   });
   const data = (await response.json().catch(() => null)) as ThreadResource | null;
@@ -342,10 +391,41 @@ export async function streamVideoWorkflow(
     handlers,
   );
   if (
+    report.state.stage !== "WAITING_FOR_SCRIPT_CONFIRMATION" ||
+    !findScriptConfirmationInterrupt(report.interrupts)
+  ) {
+    throw new Error("工作流没有在口播稿确认处正确暂停。");
+  }
+  return report;
+}
+
+export async function resumeScriptWorkflow(
+  threadId: string,
+  confirmation: ScriptConfirmationResponse,
+  frontendTaskId: string,
+  handlers: RunStreamHandlers,
+): Promise<WorkflowReport> {
+  const characterCount = Array.from(confirmation.script.trim()).length;
+  if (characterCount < 180 || characterCount > 360) {
+    throw new Error("最终口播稿必须是 180～360 个字符。");
+  }
+  const report = await streamRun(
+    threadId,
+    {
+      command: { resume: { script: confirmation.script.trim() } },
+      metadata: {
+        frontend_task_id: frontendTaskId,
+        resumed: true,
+        script_confirmed: true,
+      },
+    },
+    handlers,
+  );
+  if (
     report.state.stage !== "WAITING_FOR_DESIGN" ||
     !findDesignInterrupt(report.interrupts)
   ) {
-    throw new Error("工作流没有在设计选择处正确暂停。");
+    throw new Error("口播稿确认后工作流没有进入设计选择。");
   }
   return report;
 }

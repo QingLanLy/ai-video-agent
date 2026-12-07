@@ -31,8 +31,10 @@ import {
   finalVideoUrl,
   findDesignInterrupt,
   findReviewInterrupt,
+  findScriptConfirmationInterrupt,
   resumeDesignWorkflow,
   resumeReviewWorkflow,
+  resumeScriptWorkflow,
   reviewAssetUrl,
   streamVideoWorkflow,
   type DesignChoiceResponse,
@@ -40,13 +42,20 @@ import {
   type ReviewDecision,
   type ReviewDecisionResponse,
   type ReviewInterruptPayload,
+  type ScriptConfirmationInterruptPayload,
   type WorkflowStage,
   type VideoWorkflowState,
 } from "@/lib/agent-server";
 
 
-const DEFAULT_SCRIPT =
-  "为什么天空看起来是蓝色的？阳光进入大气层后，会和空气中的微小分子相遇。蓝光的波长更短，比红光更容易被散射到四面八方，所以当我们抬头看向天空时，来自各个方向的蓝光就进入了眼睛。到了傍晚，阳光需要穿过更厚的大气层，蓝光大多已经被散射掉，留下的红光和橙光便让晚霞呈现出温暖的颜色。";
+const DEFAULT_SOURCE_TEXT = `很多人会把 Agent 理解成一次模型调用：把一大段要求发给模型，然后等它一次给出最终结果。这种做法在任务很短时没有问题，但当任务包含内容生成、文件处理、人工确认和渲染时，问题就出现了。
+
+如果所有事都在一次调用里完成，我们很难知道它走到哪一步，也很难在某一步失败后只重做那一步。可靠的 Agent 工作流会把任务拆成边界清晰的节点。状态记录任务当前走到哪里，文件保存下一个阶段真正需要的产物，确定性程序负责检查结果是否合格。
+
+当工作流遇到需要人决定的地方，它不需要一直占用运行资源。它可以把当前状态保存下来，暂停并等待用户回答。用户提交选择后，工作流会在同一个 Thread 上从原来的位置继续，而不是从头重做。所以，Agent 的可靠性不是来自一次更长的 Prompt，而是来自可观察、可恢复、可校验的工作流。`;
+
+const MIN_SCRIPT_CHARACTERS = 180;
+const MAX_SCRIPT_CHARACTERS = 360;
 
 const CUSTOM_DESIGN_EXAMPLE = `# Custom Design Overrides
 
@@ -68,6 +77,13 @@ const STAGES: Array<{
   detail: string;
 }> = [
   { key: "RECEIVED", label: "接收任务", detail: "内容已进入处理流程" },
+  { key: "DRAFTING_SCRIPT", label: "整理口播稿", detail: "Agent 提炼主线并控制字数" },
+  {
+    key: "WAITING_FOR_SCRIPT_CONFIRMATION",
+    label: "等待口播稿确认",
+    detail: "候选稿可以直接确认或编辑",
+  },
+  { key: "SCRIPT_READY", label: "口播稿已确认", detail: "最终内容写入 script.md" },
   {
     key: "WAITING_FOR_DESIGN",
     label: "等待设计选择",
@@ -124,6 +140,7 @@ const STAGES: Array<{
 type RequestStatus =
   | "idle"
   | "running"
+  | "waiting-script"
   | "waiting-design"
   | "waiting-review"
   | "success"
@@ -136,12 +153,16 @@ function formatElapsed(seconds: number) {
 }
 
 function App() {
-  const [script, setScript] = useState(DEFAULT_SCRIPT);
+  const [sourceText, setSourceText] = useState(DEFAULT_SOURCE_TEXT);
+  const [confirmedScript, setConfirmedScript] = useState("");
   const [status, setStatus] = useState<RequestStatus>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [currentStage, setCurrentStage] = useState<WorkflowStage | null>(null);
   const [stageHistory, setStageHistory] = useState<WorkflowStage[]>([]);
   const [errorMessage, setErrorMessage] = useState("");
+  const [scriptPrompt, setScriptPrompt] =
+    useState<ScriptConfirmationInterruptPayload | null>(null);
+  const [scriptError, setScriptError] = useState("");
   const [designPrompt, setDesignPrompt] =
     useState<DesignInterruptPayload | null>(null);
   const [reviewPrompt, setReviewPrompt] =
@@ -161,9 +182,13 @@ function App() {
     useState<VideoWorkflowState | null>(null);
   const progressScrollRef = useRef<HTMLDivElement>(null);
 
-  const workflowInput = useMemo(() => createWorkflowInput(script), [script]);
-  const scriptLength = Array.from(script.trim()).length;
-  const isWaiting = status === "waiting-design" || status === "waiting-review";
+  const workflowInput = useMemo(() => createWorkflowInput(sourceText), [sourceText]);
+  const sourceLength = Array.from(sourceText.trim()).length;
+  const confirmedScriptLength = Array.from(confirmedScript.trim()).length;
+  const isWaiting =
+    status === "waiting-script" ||
+    status === "waiting-design" ||
+    status === "waiting-review";
 
   const reviewImages = useMemo(() => {
     if (!reviewPrompt || !businessRunId) return [];
@@ -224,9 +249,9 @@ function App() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!workflowInput.script) {
+    if (!workflowInput.source_text) {
       setStatus("error");
-      setErrorMessage("请输入口播稿。");
+      setErrorMessage("请输入需要整理的原始内容。");
       return;
     }
 
@@ -236,6 +261,9 @@ function App() {
     setCurrentStage(null);
     setStageHistory([]);
     setErrorMessage("");
+    setScriptPrompt(null);
+    setConfirmedScript("");
+    setScriptError("");
     setDesignPrompt(null);
     setReviewPrompt(null);
     setThreadId(null);
@@ -258,15 +286,16 @@ function App() {
       );
       const finalState = report.state;
 
-      if (finalState.stage === "WAITING_FOR_DESIGN") {
-        const prompt = findDesignInterrupt(report.interrupts);
+      if (finalState.stage === "WAITING_FOR_SCRIPT_CONFIRMATION") {
+        const prompt = findScriptConfirmationInterrupt(report.interrupts);
         if (!prompt) {
-          throw new Error("Thread 已暂停，但没有返回可读取的设计问题。");
+          throw new Error("Thread 已暂停，但没有返回可读取的口播稿。");
         }
-        setDesignPrompt(prompt);
+        setScriptPrompt(prompt);
+        setConfirmedScript(prompt.draft_script);
         setThreadId(report.threadId);
-        setCurrentStage("WAITING_FOR_DESIGN");
-        setStatus("waiting-design");
+        setCurrentStage("WAITING_FOR_SCRIPT_CONFIRMATION");
+        setStatus("waiting-script");
         return;
       }
       const messages = finalState.errors?.filter(Boolean) ?? [];
@@ -277,6 +306,47 @@ function App() {
         error instanceof Error ? error.message : "任务提交失败，请稍后重试。",
       );
       setStatus("error");
+    }
+  }
+
+  async function handleScriptResume() {
+    if (!threadId || !frontendTaskId || !scriptPrompt) {
+      setScriptError("缺少可恢复的口播稿确认 Thread。");
+      return;
+    }
+    if (
+      confirmedScriptLength < scriptPrompt.min_characters ||
+      confirmedScriptLength > scriptPrompt.max_characters
+    ) {
+      setScriptError(
+        `最终口播稿必须是 ${scriptPrompt.min_characters}～${scriptPrompt.max_characters} 个字符。`,
+      );
+      return;
+    }
+
+    setScriptError("");
+    setStatus("running");
+    try {
+      const report = await resumeScriptWorkflow(
+        threadId,
+        { script: confirmedScript.trim() },
+        frontendTaskId,
+        { onState: rememberWorkflowState },
+      );
+      const prompt = findDesignInterrupt(report.interrupts);
+      if (!prompt) {
+        throw new Error("工作流没有返回设计选择。");
+      }
+      setScriptPrompt(null);
+      setDesignPrompt(prompt);
+      setCurrentStage("WAITING_FOR_DESIGN");
+      setStatus("waiting-design");
+    } catch (error) {
+      setScriptError(
+        error instanceof Error ? error.message : "提交口播稿失败。",
+      );
+      setStatus("waiting-script");
+      setCurrentStage("WAITING_FOR_SCRIPT_CONFIRMATION");
     }
   }
 
@@ -387,6 +457,9 @@ function App() {
     setCurrentStage(null);
     setStageHistory([]);
     setErrorMessage("");
+    setScriptPrompt(null);
+    setConfirmedScript("");
+    setScriptError("");
     setDesignPrompt(null);
     setReviewPrompt(null);
     setThreadId(null);
@@ -421,32 +494,117 @@ function App() {
         <section className="mb-5 max-w-2xl">
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">创建知识短视频</h1>
           <p className="mt-2 leading-7 text-muted-foreground">
-            输入口播稿，开始生成后可实时查看视频进度。
+            输入文章、笔记或提纲，先由 Agent 整理为口播稿。
           </p>
         </section>
 
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="min-w-0">
+            {confirmedScript && (
+              <Card className="mb-6 overflow-hidden border-amber-200 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
+                <CardHeader className="border-b bg-amber-50/70">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <CardTitle className="flex items-center gap-2">
+                        <MessageSquareText className="size-5 text-amber-700" />
+                        处理后的口播稿
+                      </CardTitle>
+                      <CardDescription className="mt-2">
+                        {status === "waiting-script"
+                          ? "Agent 已完成整理，请确认或直接修改。"
+                          : "这是已确认的最终口播稿，后续流程会一直使用它。"}
+                      </CardDescription>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${
+                        status === "waiting-script"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      {status === "waiting-script" ? "待确认" : "已确认"}
+                    </span>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-6">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <Label htmlFor="confirmed-script">最终中文口播稿</Label>
+                      <span
+                        className={`text-xs font-medium ${
+                          confirmedScriptLength < MIN_SCRIPT_CHARACTERS ||
+                          confirmedScriptLength > MAX_SCRIPT_CHARACTERS
+                            ? "text-red-600"
+                            : "text-emerald-700"
+                        }`}
+                      >
+                        {confirmedScriptLength} / {MIN_SCRIPT_CHARACTERS}～
+                        {MAX_SCRIPT_CHARACTERS} 字符
+                      </span>
+                    </div>
+                    <Textarea
+                      id="confirmed-script"
+                      value={confirmedScript}
+                      onChange={(event) => {
+                        setConfirmedScript(event.target.value);
+                        setScriptError("");
+                      }}
+                      disabled={status !== "waiting-script"}
+                      maxLength={MAX_SCRIPT_CHARACTERS}
+                      className="min-h-64 bg-white text-[15px] leading-7 disabled:cursor-default disabled:opacity-100"
+                    />
+                    <p className="text-xs leading-5 text-slate-600">
+                      只有用户确认后的内容才会写入 script.md，并交给分镜、配音和视频工程。
+                    </p>
+                  </div>
+
+                  {scriptError && status === "waiting-script" && (
+                    <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+                      {scriptError}
+                    </p>
+                  )}
+                </CardContent>
+                {status === "waiting-script" && (
+                  <CardFooter className="justify-end border-t bg-white py-5">
+                    <Button
+                      type="button"
+                      onClick={handleScriptResume}
+                      disabled={
+                        confirmedScriptLength < MIN_SCRIPT_CHARACTERS ||
+                        confirmedScriptLength > MAX_SCRIPT_CHARACTERS
+                      }
+                      className="bg-amber-600 hover:bg-amber-700"
+                    >
+                      <Play className="size-4 fill-current" />
+                      确认口播稿并继续
+                    </Button>
+                  </CardFooter>
+                )}
+              </Card>
+            )}
+
             <Card className="min-h-[30rem] overflow-hidden border-0 shadow-[0_18px_60px_rgba(30,41,59,0.10)]">
               <form className="flex min-h-[30rem] flex-col" onSubmit={handleSubmit}>
                 <CardHeader className="border-b bg-slate-50/50">
-                  <CardTitle>视频文稿</CardTitle>
-                  <CardDescription>输入希望制作成视频的完整口播内容。</CardDescription>
+                  <CardTitle>原始内容</CardTitle>
+                  <CardDescription>
+                    不需要提前写成口播稿，Agent 会提炼主线并控制在 180～360 字符。
+                  </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-1 flex-col space-y-5 pt-6">
                   <div className="flex flex-1 flex-col gap-2">
                     <div className="flex items-center justify-between gap-4">
-                      <Label htmlFor="script">中文口播稿</Label>
-                      <span className="text-xs text-muted-foreground">{scriptLength} 字</span>
+                      <Label htmlFor="source-text">文章、笔记或提纲</Label>
+                      <span className="text-xs text-muted-foreground">{sourceLength} 字符</span>
                     </div>
                     <Textarea
-                      id="script"
-                      value={script}
-                      onChange={(event) => setScript(event.target.value)}
+                      id="source-text"
+                      value={sourceText}
+                      onChange={(event) => setSourceText(event.target.value)}
                       disabled={status === "running" || isWaiting}
                       maxLength={20_000}
                       className="min-h-72 flex-1 resize-none border-slate-200 bg-slate-50/60 text-[15px] leading-7 focus-visible:ring-indigo-500"
-                      placeholder="请输入最终中文口播稿……"
+                      placeholder="请输入需要整理的原始内容……"
                     />
                   </div>
 
@@ -540,13 +698,18 @@ function App() {
                     size="lg"
                     className="bg-indigo-600 px-6 hover:bg-indigo-700"
                     disabled={
-                      status === "running" || isWaiting || !script.trim()
+                      status === "running" || isWaiting || !sourceText.trim()
                     }
                   >
                     {status === "running" ? (
                       <>
                         <LoaderCircle className="size-4 animate-spin" />
                         正在生成
+                      </>
+                    ) : status === "waiting-script" ? (
+                      <>
+                        <Clock3 className="size-4" />
+                        等待口播稿确认
                       </>
                     ) : status === "waiting-design" ? (
                       <>
@@ -561,7 +724,7 @@ function App() {
                     ) : (
                       <>
                         <Play className="size-4 fill-current" />
-                        生成视频
+                        整理并生成视频
                       </>
                     )}
                   </Button>

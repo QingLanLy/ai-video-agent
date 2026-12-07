@@ -7,6 +7,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from opensandbox.exceptions import SandboxException
 
+from ai_video_agent.agents.script_agent import generate_script_draft
 from ai_video_agent.agents.video_spec_agent import generate_video_spec
 from ai_video_agent.application.audio_nodes import prepare_audio
 from ai_video_agent.application.project_nodes import (
@@ -23,6 +24,7 @@ from ai_video_agent.domain.schemas import (
     DesignInterruptPayload,
     VideoWorkflowInput,
 )
+from ai_video_agent.domain.script_confirmation import MAX_SCRIPT_CHARACTERS, MIN_SCRIPT_CHARACTERS, ScriptConfirmationInterruptPayload, ScriptConfirmationResponse, count_script_characters
 from ai_video_agent.domain.video_review import ReviewDecision, ReviewDecisionOption, ReviewDecisionResponse, ReviewInterruptPayload
 from ai_video_agent.domain.video_spec_artifact import parse_video_spec_markdown
 from ai_video_agent.infrastructure.audio_assets import (
@@ -53,6 +55,9 @@ RepairResumeTarget = Literal["sandbox_review", "sandbox_render"]
 
 Stage = Literal[
     "RECEIVED",
+    "DRAFTING_SCRIPT",
+    "WAITING_FOR_SCRIPT_CONFIRMATION"
+    "SCRIPT_READY",
     "WAITING_FOR_DESIGN",
     "DESIGN_READY",
     "SPEC_READY",
@@ -81,6 +86,9 @@ class VideoState(TypedDict, total=False):
 
     thread_id: str
     run_id: str
+    source_text: str
+    draft_script: str | None
+    draft_script_char_count: int
     script: str
     script_path: str | None
     project_state_path: str | None
@@ -136,7 +144,10 @@ def initialize_run(
     initial_state: dict[str, object] = {
         "thread_id": "",
         "run_id": run_id,
-        "script": str(state["script"]).strip(),
+        "source_text": str(state["source_text"]).strip(),
+        "draft_script": None,
+        "draft_script_char_count": 0,
+        "script": "",
         "design_source": "pending",
         "custom_design_markdown": None,
         "design_path": None,
@@ -178,6 +189,75 @@ def initialize_run(
             "stage": "FAILED",
             "errors": [f"创建独立运行目录失败：{error}"],
         }
+
+
+def begin_script_draft(state: VideoState) -> dict[str, object]:
+    """在调用专用 Agent 前先暴露可观察的处理阶段。"""
+
+    if state["stage"] == "FAILED":
+        return {}
+    return {"stage": "DRAFTING_SCRIPT"}
+
+
+def route_after_script_draft(state: VideoState) -> str:
+    """候选稿必须同时存在内容和确定性字符统计。"""
+
+    draft_script = state.get("draft_script")
+    draft_count = (
+        count_script_characters(draft_script) if isinstance(draft_script, str) else 0
+    )
+    if (
+        state.get("stage") == "FAILED"
+        or state.get("errors")
+        or not isinstance(draft_script, str)
+        or not draft_script.strip()
+        or not MIN_SCRIPT_CHARACTERS <= draft_count <= MAX_SCRIPT_CHARACTERS
+        or state.get("draft_script_char_count") != draft_count
+    ):
+        return "fail_demo"
+    return "mark_waiting_for_script_confirmation"
+
+
+def mark_waiting_for_script_confirmation(
+    state: VideoState,
+) -> dict[str, object]:
+    """在第一个中断前落下可观察的等待阶段。"""
+
+    if state["stage"] == "FAILED":
+        return {}
+    return {"stage": "WAITING_FOR_SCRIPT_CONFIRMATION"}
+
+
+def _script_confirmation_interrupt_payload(
+    state: VideoState,
+) -> dict[str, object]:
+    draft_script = str(state["draft_script"])
+    return ScriptConfirmationInterruptPayload(
+        question="请确认这版口播稿，也可以直接修改后再继续。",
+        draft_script=draft_script,
+        character_count=count_script_characters(draft_script),
+        instruction=(
+            "提交 script 字段即表示确认；它必须是 180～360 个"
+            "Unicode 字符。确认后的内容才会写入 script.md。"
+        ),
+        response_schema=ScriptConfirmationResponse.model_json_schema(),
+    ).model_dump(mode="json")
+
+
+def request_script_confirmation(state: VideoState) -> dict[str, object]:
+    """暂停 Graph，等待用户确认或修改 Agent 候选稿。"""
+
+    if state["stage"] == "FAILED":
+        return {}
+    answer = interrupt(
+        _script_confirmation_interrupt_payload(state),
+        response_schema=ScriptConfirmationResponse,
+    )
+    confirmation = ScriptConfirmationResponse.model_validate(answer)
+    return {
+        "script": confirmation.script,
+        "stage": "SCRIPT_READY",
+    }
 
 
 def _record_technical_failure(
@@ -777,11 +857,19 @@ def fail_demo(state: VideoState) -> dict[str, object]:
 
 
 def build_demo_graph(*, checkpointer=None):
-    """创建会暂停两次，并全流程共享两次技术修复的工作流。"""
+    """创建会暂停三次，并全流程共享两次技术修复的工作流。"""
     builder = StateGraph(VideoState, input_schema=VideoWorkflowInput)
 
     # 节点
     builder.add_node("initialize_run", initialize_run)
+    builder.add_node("begin_script_draft", begin_script_draft)
+    builder.add_node("generate_script_draft", generate_script_draft)
+    builder.add_node(
+        "mark_waiting_for_script_confirmation",
+        mark_waiting_for_script_confirmation,
+    )
+    builder.add_node("save_waiting_script_state", save_project_state)
+    builder.add_node("request_script_confirmation", request_script_confirmation)
     builder.add_node("save_script", save_script_artifact)
     builder.add_node("mark_waiting_for_design", mark_waiting_for_design)
     builder.add_node("save_waiting_state", save_project_state)
@@ -810,7 +898,27 @@ def build_demo_graph(*, checkpointer=None):
 
     # 边
     builder.add_edge(START, "initialize_run")
-    builder.add_edge("initialize_run", "save_script")
+    builder.add_edge("initialize_run", "begin_script_draft")
+    builder.add_edge("begin_script_draft", "generate_script_draft")
+    builder.add_conditional_edges(
+        "generate_script_draft",
+        route_after_script_draft,
+        {
+            "mark_waiting_for_script_confirmation": (
+                "mark_waiting_for_script_confirmation"
+            ),
+            "fail_demo": "fail_demo",
+        },
+    )
+    builder.add_edge(
+        "mark_waiting_for_script_confirmation",
+        "save_waiting_script_state",
+    )
+    builder.add_edge(
+        "save_waiting_script_state",
+        "request_script_confirmation",
+    )
+    builder.add_edge("request_script_confirmation", "save_script")
     builder.add_edge("save_script", "mark_waiting_for_design")
     builder.add_edge("mark_waiting_for_design", "save_waiting_state")
     builder.add_edge("save_waiting_state", "request_design_choice")

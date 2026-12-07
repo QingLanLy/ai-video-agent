@@ -17,12 +17,16 @@ from ai_video_agent.config.settings import (
 )
 from ai_video_agent.domain.design_choice import DesignChoiceResponse
 from ai_video_agent.domain.schemas import VideoWorkflowInput
+from ai_video_agent.domain.script_confirmation import ScriptConfirmationResponse
 from ai_video_agent.domain.video_review import ReviewDecisionResponse
 
-DEFAULT_SCRIPT = (
-    "一个可观察的 Agent 工作流，会把任务拆成明确阶段。"
-    "客户端创建持久化 Thread，服务端先保存脚本并等待设计答案，"
-    "然后在同一 Thread 上恢复后续节点。"
+DEFAULT_SOURCE_TEXT = (
+    "很多人把 Agent 理解成一次模型调用，但真正稳定的 Agent 工作流"
+    "需要把任务拆成明确阶段。客户端创建持久化 Thread，服务端把阶段"
+    "和中间产物保存下来。当程序需要人来决定时，工作流可以暂停，等用户"
+    "回答后再在同一 Thread 上继续，而不是从头重做。文件负责保存下游真正"
+    "需要的产物，状态负责记录任务当前位置，确定性程序负责检查结果"
+    "是否真的合格。"
 )
 
 
@@ -133,7 +137,7 @@ async def submit_video_workflow(
     thread = _require_mapping(
         await api.threads.create(
             graph_id=settings.graph_id,
-            metadata={"__name__": "视频生成", "workflow_stage": "design_selection"},
+            metadata={"__name__": "视频生成", "workflow_stage": "script_drafting"},
         ),
         "Agent Server 创建 Thread 后没有返回可读取的资源。",
     )
@@ -154,8 +158,38 @@ async def submit_video_workflow(
         stages=stages,
         final_state=final_state,
     )
+    if report.final_state.get("stage") != "WAITING_FOR_SCRIPT_CONFIRMATION":
+        raise RuntimeError("工作流没有停在 WAITING_FOR_SCRIPT_CONFIRMATION。")
+    if not report.thread_state.get("interrupts"):
+        raise RuntimeError("Thread State 中没有口播稿确认中断。")
+    return report
+
+
+async def resume_script_workflow(
+    thread_id: str,
+    confirmation: ScriptConfirmationResponse,
+    *,
+    settings: AgentServerSettings,
+    client: Any | None = None,
+) -> WorkflowReport:
+    """确认或修改候选稿，让原 Thread 继续到设计选择。"""
+
+    api = client or get_client(url=settings.url, timeout=settings.timeout_seconds)
+    run_id, stages, final_state = await _stream_run(
+        api,
+        thread_id=thread_id,
+        graph_id=settings.graph_id,
+        command={"resume": confirmation.model_dump()},
+    )
+    report = await _read_report(
+        api,
+        thread_id=thread_id,
+        agent_run_id=run_id,
+        stages=stages,
+        final_state=final_state,
+    )
     if report.final_state.get("stage") != "WAITING_FOR_DESIGN":
-        raise RuntimeError("工作流没有停在 WAITING_FOR_DESIGN。")
+        raise RuntimeError("口播稿确认后工作流没有进入设计选择。")
     if not report.thread_state.get("interrupts"):
         raise RuntimeError("Thread State 中没有设计选择中断。")
     return report
@@ -224,7 +258,11 @@ async def resume_review_workflow(
 
 async def async_main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--script", default=DEFAULT_SCRIPT, help="最终中文口播稿")
+    parser.add_argument(
+        "--source-text",
+        default=DEFAULT_SOURCE_TEXT,
+        help="等待 Agent 整理的原始中文内容",
+    )
     parser.add_argument(
         "--design-source", choices=("default", "custom"), default="default"
     )
@@ -240,7 +278,7 @@ async def async_main() -> None:
             args.design_file.read_text(encoding="utf-8") if args.design_file else None
         )
         settings = load_agent_server_settings()
-        workflow_input = VideoWorkflowInput(script=args.script)
+        workflow_input = VideoWorkflowInput(source_text=args.source_text)
         choice = DesignChoiceResponse(
             design_source=args.design_source,
             design_markdown=design_markdown,
@@ -250,6 +288,16 @@ async def async_main() -> None:
         print(f"Thread ID：{paused.thread_id}")
         print(f"第一次 Agent Server Run ID：{paused.agent_run_id}")
         print(f"业务 Run ID：{business_run_id}")
+        draft_script = paused.final_state.get("draft_script")
+        if not isinstance(draft_script, str):
+            raise RuntimeError("工作流没有返回可确认的口播稿。")
+        print("已在口播稿确认处暂停，终端示例直接确认候选稿……")
+        design_pending = await resume_script_workflow(
+            paused.thread_id,
+            ScriptConfirmationResponse(script=draft_script),
+            settings=settings,
+        )
+        print(f"第二次 Agent Server Run ID：{design_pending.agent_run_id}")
         print("已在设计选择处暂停，现在恢复原 Thread……")
         review_pending = await resume_design_workflow(
             paused.thread_id,
@@ -258,7 +306,7 @@ async def async_main() -> None:
         )
         if review_pending.final_state.get("stage") == "FAILED":
             raise RuntimeError("视频审核材料生成失败。")
-        print(f"第二次 Agent Server Run ID：{review_pending.agent_run_id}")
+        print(f"第三次 Agent Server Run ID：{review_pending.agent_run_id}")
         print(
             "沙箱审核报告："
             f"{review_pending.final_state.get('sandbox_review_report_path')}"
@@ -277,7 +325,7 @@ async def async_main() -> None:
 
     if completed.final_state.get("run_id") != business_run_id:
         raise SystemExit("恢复后业务 Run ID 发生变化。")
-    print(f"第三次 Agent Server Run ID：{completed.agent_run_id}")
+    print(f"第四次 Agent Server Run ID：{completed.agent_run_id}")
     print(f"最终阶段：{completed.final_state.get('stage')}")
     print(f"当前 Thread 的 Run 数：{len(completed.runs)}")
     print(f"设计文件：{completed.final_state.get('design_path')}")
