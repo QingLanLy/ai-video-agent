@@ -142,31 +142,28 @@ def stage_audio_assets_for_project(
     *,
     run_id: str,
 ) -> list[Path]:
-    """把已冻结的 WAV 复制到视频工程的稳定资源路径。
-
-    DeepAgent 只生成 HTML、JSON 和 Markdown 等文本工程文件。WAV 是二进制
-    业务资产，必须由受信任的 Python 进程复制，不让模型处理它的字节。
-    """
+    """把已冻结的 WAV 复制到视频工程的稳定资源路径。"""
 
     paths = resolve_run_paths(run_id)
-    target_root = paths.video_project / "assets" / "audio"
-    target_root.mkdir(parents=True, exist_ok=True)
-
-    expected_names = {f"{scene.scene_id}.wav" for scene in manifest.scenes}
-    for child in target_root.iterdir():
-        if (
-            child.is_symlink()
-            or not child.is_file()
-            or child.name not in expected_names
-        ):
-            raise ValueError(f"视频工程音频目录包含非预期项：{child.name}")
-
-    staged: list[Path] = []
+    sources: list[tuple[Path, str]] = []
     for scene in manifest.scenes:
         source = paths.root / scene.audio_path
         if source.is_symlink() or not source.is_file():
             raise ValueError(f"缺少可复制的原始音频：{scene.audio_path}")
-        target = target_root / f"{scene.scene_id}.wav"
+        sources.append((source, f"{scene.scene_id}.wav"))
+
+    target_root = paths.video_project / "assets" / "audio"
+    if target_root.is_symlink():
+        raise ValueError("视频工程音频目录不能是符号链接")
+    if target_root.exists() and not target_root.is_dir():
+        raise ValueError("视频工程音频路径不是目录")
+    if target_root.exists():
+        shutil.rmtree(target_root)
+    target_root.mkdir(parents=True)
+
+    staged: list[Path] = []
+    for source, filename in sources:
+        target = target_root / filename
         shutil.copyfile(source, target)
         staged.append(target)
     return staged

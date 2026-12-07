@@ -36,6 +36,14 @@ class VideoProjectSummary:
     duration_seconds: float
 
 
+class VideoProjectValidationError(ValueError):
+    """带有可修复分类的确定性工程校验错误。"""
+
+    def __init__(self, message: str, *, repairable: bool) -> None:
+        super().__init__(message)
+        self.repairable = repairable
+
+
 class _TagCollector(HTMLParser):
     """只收集 HTML 开始标签及属性的轻量解析器。
 
@@ -482,15 +490,48 @@ def validate_video_project(paths: RunPaths) -> VideoProjectSummary:
 
     # 验收顺序从“输入契约”到“文件存在”，再到“文件内容正确”。
     # 前一步不通过就立即抛错，避免后面出现更难理解的连锁错误。
-    spec = load_video_spec(paths)
-    manifest = load_audio_manifest(run_id=paths.root.name)
-    validate_manifest_against_spec(manifest, spec)
-    _require_files(spec, manifest, paths)
-    _validate_audio_assets(manifest, paths)
-    _validate_configuration(paths)
-    _validate_index(spec, manifest, paths)
-    _validate_scenes(spec, manifest, paths)
-    _validate_report(spec, paths)
+    try:
+        spec = load_video_spec(paths)
+        manifest = load_audio_manifest(run_id=paths.root.name)
+        validate_manifest_against_spec(manifest, spec)
+    except (OSError, ValueError) as error:
+        raise VideoProjectValidationError(
+            str(error),
+            repairable=False,
+        ) from error
+
+    try:
+        _require_files(spec, manifest, paths)
+    except (OSError, ValueError) as error:
+        message = str(error)
+        raise VideoProjectValidationError(
+            message,
+            repairable=(
+                "assets/audio/" not in message and "compositions/" not in message
+            ),
+        ) from error
+
+    try:
+        _validate_audio_assets(manifest, paths)
+    except (OSError, ValueError) as error:
+        raise VideoProjectValidationError(
+            str(error),
+            repairable=False,
+        ) from error
+
+    for check in (
+        _validate_configuration,
+        lambda current_paths: _validate_index(spec, manifest, current_paths),
+        lambda current_paths: _validate_scenes(spec, manifest, current_paths),
+        lambda current_paths: _validate_report(spec, current_paths),
+    ):
+        try:
+            check(paths)
+        except (OSError, ValueError) as error:
+            raise VideoProjectValidationError(
+                str(error),
+                repairable=True,
+            ) from error
 
     # 只有上面所有检查都没有抛出异常，才会返回这份摘要。
     # 命令入口用它向学生输出工程路径、场景列表和总时长。

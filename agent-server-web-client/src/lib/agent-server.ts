@@ -9,12 +9,17 @@ export type WorkflowStage =
   | "BUILDING"
   | "PROJECT_READY"
   | "VALIDATING"
+  | "VALIDATION_FAILED"
   | "REVIEWING"
+  | "REVIEW_FAILED"
   | "REVIEW_READY"
   | "WAITING_FOR_REVIEW"
   | "REVISING"
   | "APPROVED"
   | "RENDERING"
+  | "RENDER_FAILED"
+  | "REPAIRING"
+  | "RENDERING_RETRY"
   | "COMPLETED"
   | "FAILED";
 
@@ -36,7 +41,12 @@ export type VideoWorkflowState = {
   scene_count?: number;
   timeline_duration_seconds?: number;
   sandbox_review_report_path?: string | null;
+  sandbox_review_report_paths?: string[];
   sandbox_render_report_path?: string | null;
+  sandbox_render_report_paths?: string[];
+  technical_error_paths?: string[];
+  repair_diagnostic_path?: string | null;
+  repair_source?: "none" | "validation" | "sandbox_review" | "sandbox_render";
   review_snapshot_paths?: string[];
   review_decision?:
     | "pending"
@@ -44,6 +54,9 @@ export type VideoWorkflowState = {
     | "request_revision";
   review_feedback?: string | null;
   review_count?: number;
+  repair_count?: number;
+  review_attempt?: number;
+  render_attempt?: number;
   errors?: string[];
   [key: string]: unknown;
 };

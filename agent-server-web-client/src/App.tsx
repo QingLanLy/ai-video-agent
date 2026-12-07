@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
+  Wrench,
 } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -82,7 +83,22 @@ const STAGES: Array<{
   { key: "BUILDING", label: "生成视频工程", detail: "构建画面与场景内容" },
   { key: "PROJECT_READY", label: "检查工程", detail: "确认场景结构完整" },
   { key: "VALIDATING", label: "校验内容", detail: "检查生成结果是否可用" },
+  {
+    key: "VALIDATION_FAILED",
+    label: "保存校验诊断",
+    detail: "记录工程契约中的确定性错误",
+  },
+  {
+    key: "REPAIRING",
+    label: "技术修复中",
+    detail: "全流程共享最多两次受限修复",
+  },
   { key: "REVIEWING", label: "沙箱审核", detail: "加载工程并生成固定帧" },
+  {
+    key: "REVIEW_FAILED",
+    label: "保存审核诊断",
+    detail: "记录真实加载或截图错误",
+  },
   { key: "REVIEW_READY", label: "整理审核材料", detail: "四张真实截图已回到本地" },
   {
     key: "WAITING_FOR_REVIEW",
@@ -92,6 +108,16 @@ const STAGES: Array<{
   { key: "REVISING", label: "修改视频工程", detail: "根据明确反馈调整本地工程" },
   { key: "APPROVED", label: "审核通过", detail: "工程已锁定，可进入最终渲染" },
   { key: "RENDERING", label: "最终渲染", detail: "在全新短命沙箱中生成 MP4" },
+  {
+    key: "RENDER_FAILED",
+    label: "保存渲染诊断",
+    detail: "保留退出码、stdout 和 stderr",
+  },
+  {
+    key: "RENDERING_RETRY",
+    label: "重新渲染",
+    detail: "校验修复结果并启动全新短命沙箱",
+  },
   { key: "COMPLETED", label: "生成完成", detail: "最终视频和渲染报告已回到本地" },
 ];
 
@@ -344,6 +370,8 @@ function App() {
         return;
       }
       const messages = report.state.errors?.filter(Boolean) ?? [];
+      setReviewPrompt(null);
+      setCompletedState(report.state);
       setErrorMessage(messages.join("\n") || "视频审核恢复失败。");
       setStatus("error");
     } catch (error) {
@@ -428,6 +456,16 @@ function App() {
                       <AlertTitle>任务失败</AlertTitle>
                       <AlertDescription className="whitespace-pre-wrap">
                         {errorMessage}
+                        {completedState?.repair_diagnostic_path && (
+                          <span className="mt-3 block break-all text-xs">
+                            最新诊断：{completedState.repair_diagnostic_path}
+                          </span>
+                        )}
+                        {typeof completedState?.repair_count === "number" && (
+                          <span className="mt-1 block text-xs">
+                            技术修复：{completedState.repair_count} / 2 次
+                          </span>
+                        )}
                       </AlertDescription>
                     </Alert>
                   )}
@@ -678,7 +716,8 @@ function App() {
                     最终视频已生成
                   </CardTitle>
                   <CardDescription>
-                    已批准工程在独立短命沙箱中渲染完成。
+                    已批准工程在独立短命沙箱中渲染完成，共执行
+                    {completedState.repair_count ?? 0} 次技术修复。
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-5 pt-6">
@@ -703,6 +742,27 @@ function App() {
                       <p className="font-medium text-slate-900">沙箱渲染报告</p>
                       <p className="mt-1 break-all text-xs leading-5 text-slate-600">
                         {completedState.sandbox_render_report_path}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="flex items-center gap-1 font-medium text-slate-900">
+                        <Wrench className="size-4" />
+                        技术修复
+                      </p>
+                      <p className="mt-1 text-xs leading-5 text-slate-600">
+                        {completedState.repair_count ?? 0} / 2 次
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900">全部渲染报告</p>
+                      <p className="mt-1 break-all text-xs leading-5 text-slate-600">
+                        {(completedState.sandbox_render_report_paths ?? []).join("\n")}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <p className="font-medium text-slate-900">技术错误诊断</p>
+                      <p className="mt-1 whitespace-pre-wrap break-all text-xs leading-5 text-slate-600">
+                        {(completedState.technical_error_paths ?? []).join("\n") || "未发生技术修复"}
                       </p>
                     </div>
                   </div>

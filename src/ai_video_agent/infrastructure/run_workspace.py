@@ -32,6 +32,28 @@ class RunPaths:
     final_video: Path
     skills: Path
     video_project_skill: Path
+    
+    def sandbox_review_attempt_report(self, attempt: int) -> Path:
+        """返回某次审核沙箱的独立报告路径。"""
+
+        if attempt < 1:
+            raise ValueError("审核沙箱尝试次数必须大于 0")
+        return self.reports_root / f"sandbox-review-attempt-{attempt}.json"
+
+    def sandbox_render_attempt_report(self, attempt: int) -> Path:
+        """返回某次最终渲染的独立报告路径。"""
+
+        if attempt < 1:
+            raise ValueError("沙箱渲染尝试次数必须大于 0")
+        return self.reports_root / f"sandbox-render-attempt-{attempt}.json"
+
+    def technical_error_report(self, failure_number: int) -> Path:
+        """返回某次工程技术失败的诊断路径。"""
+
+        if failure_number < 1:
+            raise ValueError("技术失败序号必须大于 0")
+        return self.reports_root / f"technical-error-{failure_number}.md"
+
 
 def create_run_id() -> str:
     """创建业务目录所需要的run ID。注意，它不是Agent Server的Run ID。"""

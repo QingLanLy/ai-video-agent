@@ -126,6 +126,7 @@ def save_sandbox_review_report(
     report: Mapping[str, object],
     *,
     run_id: str,
+    attempt: int,
 ) -> str:
     """把审核沙箱的命令、日志和产物路径保存到当前任务。"""
 
@@ -139,16 +140,18 @@ def save_sandbox_review_report(
         )
         + "\n"
     )
-    _write_if_changed(paths.sandbox_review_report, content)
-    return str(paths.sandbox_review_report)
+    report_path = paths.sandbox_review_attempt_report(attempt)
+    _write_if_changed(report_path, content)
+    return str(report_path)
 
 
 def save_sandbox_render_report(
     report: Mapping[str, object],
     *,
     run_id: str,
+    attempt: int,
 ) -> str:
-    """把最终渲染命令、日志和输出路径保存到当前任务。"""
+    """每次渲染单独保存命令、退出码、stdout 和 stderr。"""
 
     paths = resolve_run_paths(run_id)
     content = (
@@ -160,8 +163,52 @@ def save_sandbox_render_report(
         )
         + "\n"
     )
-    _write_if_changed(paths.sandbox_render_report, content)
-    return str(paths.sandbox_render_report)
+    report_path = paths.sandbox_render_attempt_report(attempt)
+    _write_if_changed(report_path, content)
+    return str(report_path)
+
+
+def save_technical_error_report(
+    *,
+    source: str,
+    message: str,
+    details: Mapping[str, object] | None,
+    run_id: str,
+    failure_number: int,
+) -> str:
+    """把任意技术检查点的完整诊断保存成独立文件。"""
+
+    paths = resolve_run_paths(run_id)
+    lines = [
+        "# Technical error",
+        "",
+        f"- failure_number: {failure_number}",
+        f"- source: {source}",
+        "",
+        "## Diagnosis",
+        "",
+        message.strip(),
+        "",
+    ]
+    if details is not None:
+        lines.extend(
+            [
+                "## Full report",
+                "",
+                "```json",
+                json.dumps(
+                    dict(details),
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                ),
+                "```",
+                "",
+            ]
+        )
+    diagnostic_path = paths.technical_error_report(failure_number)
+    _write_if_changed(diagnostic_path, "\n".join(lines).rstrip() + "\n")
+    return str(diagnostic_path)
 
 
 def render_demo(state: Mapping[str, object]) -> dict[str, object]:

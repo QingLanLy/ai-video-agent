@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from langchain_core.runnables import RunnableConfig
 
 from ai_video_agent.agents.video_project_agent import generate_video_project
+from ai_video_agent.agents.video_repair_agent import repair_video_project
 from ai_video_agent.agents.video_revision_agent import revise_video_project
 from ai_video_agent.infrastructure.run_workspace import resolve_run_paths
 
@@ -49,6 +50,7 @@ def build_video_project(
         summary, _tool_names = generate_video_project(
             run_id=run_id,
             config=config,
+            validate_output=False,
         )
 
         expected_scene_count = int(state.get("scene_count", 0))
@@ -94,6 +96,7 @@ def revise_project(
             run_id=str(state["run_id"]),
             feedback=feedback,
             config=config,
+            validate_output=False,
         )
         return {
             "stage": "PROJECT_READY",
@@ -104,4 +107,40 @@ def revise_project(
         return {
             "stage": "FAILED",
             "errors": [f"根据审核反馈修改工程失败：{error}"],
+        }
+
+
+def repair_project(
+    state: Mapping[str, object],
+    config: RunnableConfig,
+) -> dict[str, object]:
+    """把当前技术诊断交给受限 Agent，修复本地工程。"""
+
+    repair_count = int(state.get("repair_count", 0))
+    if state.get("stage") != "REPAIRING" or repair_count not in {1, 2}:
+        return {
+            "stage": "FAILED",
+            "errors": ["技术修复没有获得可用的共享修复额度。"],
+        }
+    diagnostic_path = str(state.get("repair_diagnostic_path") or "")
+    if not diagnostic_path:
+        return {
+            "stage": "FAILED",
+            "errors": ["技术修复缺少当前错误诊断。"],
+        }
+
+    try:
+        project_path = repair_video_project(
+            run_id=str(state["run_id"]),
+            diagnostic_path=diagnostic_path,
+            config=config,
+        )
+        return {
+            "stage": "REPAIRING",
+            "project_path": project_path,
+        }
+    except Exception as error:
+        return {
+            "stage": "FAILED",
+            "errors": [f"技术修复工程失败：{error}"],
         }

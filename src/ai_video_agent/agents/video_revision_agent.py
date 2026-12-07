@@ -3,6 +3,11 @@ from langchain.agents.middleware import TodoListMiddleware
 from langchain.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
+from ai_video_agent.domain.video_spec_artifact import parse_video_spec_markdown
+from ai_video_agent.infrastructure.audio_assets import (
+    load_audio_manifest,
+    validate_manifest_against_spec,
+)
 from ai_video_agent.infrastructure.model import create_model
 from ai_video_agent.infrastructure.project_backend import VideoRevisionBackend
 from ai_video_agent.infrastructure.run_workspace import resolve_run_paths
@@ -72,13 +77,29 @@ def revise_video_project(
     run_id: str,
     feedback: str,
     config: RunnableConfig | None = None,
+    validate_output: bool = True,
 ) -> VideoProjectSummary:
     """修改本地事实来源，并在返回前重新验证工程契约。"""
 
     paths = resolve_run_paths(run_id)
     if not feedback.strip():
         raise ValueError("审核修改反馈不能为空")
-    validate_video_project(paths)
+
+    if validate_output:
+        # 独立入口只允许在已经通过契约校验的工程上执行视觉修改。
+        existing_summary = validate_video_project(paths)
+    else:
+        # LangGraph 会在 revise_project 之后通过独立 validate_project 节点
+        # 统一分类工程错误。这里不能提前校验本地工程，否则修改前已经存在的
+        # 可修复错误会被 revise_project 包装成终止性 FAILED，绕过共享修复额度。
+        spec = parse_video_spec_markdown(paths.video_spec.read_text(encoding="utf-8"))
+        manifest = load_audio_manifest(run_id=run_id)
+        validate_manifest_against_spec(manifest, spec)
+        existing_summary = VideoProjectSummary(
+            project_path=str(paths.video_project),
+            scene_ids=tuple(scene.scene_id for scene in spec.scenes),
+            duration_seconds=manifest.total_duration_seconds,
+        )
 
     agent = create_video_revision_agent(run_id=run_id)
     result = agent.invoke(
@@ -123,4 +144,6 @@ def revise_video_project(
     ):
         raise RuntimeError("审核修改 Agent 结束前没有读回 index.html")
 
-    return validate_video_project(paths)
+    if validate_output:
+        return validate_video_project(paths)
+    return existing_summary

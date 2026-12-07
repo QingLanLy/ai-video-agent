@@ -11,8 +11,6 @@ description: 根据 video-spec.md、design.md 和 audio-manifest.json，创建�
 不要声称已经执行 snapshot、preview 或 render。
 
 `/video-spec.md`、`/design.md` 与 `/audio-manifest.json` 是只读业务契约；
-只允许修改 `/video-project/`。上一阶段的
-`/multiscene-demo/` 只用于理解工程契约，不要复制或修改它。
 
 VideoSpec 中的 `duration` 是 TTS 前的规划值。生成最终工程时，
 `audio-manifest.json` 中每幕的 `duration_seconds` 才是唯一时长真值。
@@ -77,7 +75,7 @@ video-root: duration=12
 ├── index.html
 ├── meta.json
 ├── package.json
-├── assets/audio/        # WAV 由外层 Python 复制，Agent 只负责引用
+├── assets/audio/        # 整个目录由外层 Python 创建并复制 WAV
 └── compositions/
     ├── scene-01.html
     ├── scene-02.html
@@ -85,9 +83,9 @@ video-root: duration=12
 ```
 
 不要生成或伪造 WAV 字节。不要引入图片、网络素材或渲染输出。
-只能创建上述目录树中列出的工程文件，不要生成任何未列出文件、
-子目录或占位物。`assets/audio/` 只需建立空目录，WAV 会由外层
-Python 复制。
+只能创建上述目录树中列出的文本工程文件，不要生成任何未列出文件、
+子目录或占位物。不要创建 `assets/`、`assets/audio/` 或 `.gitkeep`；
+外层 Python 会在文本工程生成后创建音频目录并复制 WAV。
 
 `vendor/` 不由 Agent 创建。后续沙箱会在断网环境中从镜像复制已锁版的
 `gsap.min.js`，生成审核截图后再把同一文件下载到本地
@@ -106,7 +104,7 @@ Python 复制。
     "dev": "npx --yes hyperframes@0.9.19 preview",
     "timeline": "npx --yes hyperframes@0.9.19 timeline --json",
     "snapshot": "npx --yes hyperframes@0.9.19 snapshot --at 2,6,10,14 --output output/snapshots",
-    "render": "npx --yes hyperframes@0.9.19 render --quality draft --fps 30 --output output/preview.mp4"
+    "render": "npx --yes hyperframes@0.9.19 render --quality draft --fps 30 --strict --output output/preview.mp4"
   }
 }
 ```

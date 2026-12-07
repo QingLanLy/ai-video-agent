@@ -200,7 +200,7 @@ async def resume_review_workflow(
     settings: AgentServerSettings,
     client: Any | None = None,
 ) -> WorkflowReport:
-    """提交审核决定；修改后再次暂停，通过则渲染到 COMPLETED。"""
+    """提交审核决定；通过后渲染，全流程最多技术修复两次。"""
 
     api = client or get_client(url=settings.url, timeout=settings.timeout_seconds)
     run_id, stages, final_state = await _stream_run(
@@ -287,7 +287,11 @@ async def async_main() -> None:
     print(f"视频工程：{completed.final_state.get('project_path')}")
     print(f"审核决定：{completed.final_state.get('review_decision')}")
     print(f"视觉修改次数：{completed.final_state.get('review_count')}")
-    print("最终渲染报告：" f"{completed.final_state.get('sandbox_render_report_path')}")
+    print(f"技术修复次数：{completed.final_state.get('repair_count')}")
+    print(
+        "全部渲染报告：" f"{completed.final_state.get('sandbox_render_report_paths')}"
+    )
+    print(f"技术失败诊断：{completed.final_state.get('technical_error_paths')}")
     print(f"最终视频：{completed.final_state.get('output_path')}")
 
 

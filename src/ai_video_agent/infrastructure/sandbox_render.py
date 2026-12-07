@@ -56,6 +56,7 @@ class SandboxRenderToolResult:
 class SandboxRenderResult:
     """最终渲染的命令、输出与短命沙箱证据。"""
 
+    attempt: int
     sandbox_id: str
     image: str
     project_path: str
@@ -65,6 +66,7 @@ class SandboxRenderResult:
     render_report_path: str
     output_path: str | None
     artifact_error: str | None = None
+    runtime_error: str | None = None
     network_default_action: str = "deny"
     destroyed_after_run: bool = True
 
@@ -79,6 +81,20 @@ class SandboxRenderResult:
             {"prepare", "render"}.issubset(passed)
             and self.output_path is not None
             and self.artifact_error is None
+            and self.runtime_error is None
+            and self.destroyed_after_run
+        )
+
+    @property
+    def repairable(self) -> bool:
+        """只有工程的 render 命令失败才交给修复 Agent。"""
+
+        failed = self.failed_tool
+        return (
+            failed is not None
+            and failed.name == "render"
+            and self.runtime_error is None
+            and self.destroyed_after_run
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -87,6 +103,7 @@ class SandboxRenderResult:
         value["failed_tool"] = (
             self.failed_tool.name if self.failed_tool is not None else None
         )
+        value["repairable"] = self.repairable
         return value
 
 
@@ -95,6 +112,8 @@ def format_render_failure(result: SandboxRenderResult) -> str:
 
     failed = result.failed_tool
     if failed is None:
+        if result.runtime_error:
+            return f"渲染沙箱运行失败：{result.runtime_error}"
         if result.artifact_error:
             return f"下载最终视频失败：{result.artifact_error}"
         return "最终视频产物不完整，请查看沙箱渲染报告。"
@@ -102,12 +121,14 @@ def format_render_failure(result: SandboxRenderResult) -> str:
     if len(detail) > 2_000:
         detail = detail[:1_000] + "\n... 日志已截断 ...\n" + detail[-1_000:]
     return (
-        f"沙箱工具 {failed.name} 执行失败"
-        f"（exit_code={failed.exit_code}）：{detail}"
+        f"沙箱工具 {failed.name} 执行失败" f"（exit_code={failed.exit_code}）：{detail}"
     )
 
 
-def _validate_project_root(project_root: Path) -> tuple[Path, Path, Path]:
+def _validate_project_root(
+    project_root: Path,
+    attempt: int,
+) -> tuple[Path, Path, Path]:
     """最终渲染只接受业务运行目录中的 video-project。"""
 
     if project_root.is_symlink():
@@ -122,9 +143,11 @@ def _validate_project_root(project_root: Path) -> tuple[Path, Path, Path]:
         raise ValueError("只允许渲染当前任务的 video-project")
     if not project_root.is_dir():
         raise FileNotFoundError(f"视频工程目录不存在：{project_root}")
+    if attempt < 1:
+        raise ValueError("沙箱渲染尝试次数必须大于 0")
     return (
         project_root,
-        run_root / "reports" / "sandbox-render.json",
+        run_root / "reports" / f"sandbox-render-attempt-{attempt}.json",
         project_root / "output" / "final.mp4",
     )
 
@@ -147,7 +170,7 @@ def _join_output(messages: list[object]) -> str:
 
 
 def build_render_tools(settings: SandboxSettings) -> tuple[SandboxRenderTool, ...]:
-    """最终阶段只准备冻结资源并执行非严格渲染。"""
+    """最终阶段准备冻结资源并执行严格渲染。"""
 
     return (
         SandboxRenderTool(
@@ -162,7 +185,7 @@ def build_render_tools(settings: SandboxSettings) -> tuple[SandboxRenderTool, ..
             name="render",
             command=(
                 "hyperframes render --quality draft --fps 30 "
-                "--output output/final.mp4"
+                "--strict --output output/final.mp4"
             ),
             timeout_seconds=settings.render_timeout_seconds,
         ),
@@ -206,11 +229,16 @@ def _download_final_video(
     return str(local_output_path)
 
 
-def run_sandbox_render(project_root: Path) -> SandboxRenderResult:
+def run_sandbox_render(
+    project_root: Path,
+    *,
+    attempt: int = 1,
+) -> SandboxRenderResult:
     """上传已批准工程，渲染并下载 final.mp4 后销毁沙箱。"""
 
     project_root, render_report_path, local_output_path = _validate_project_root(
-        project_root
+        project_root,
+        attempt,
     )
     settings = load_sandbox_settings()
     files = collect_project_files(project_root)
@@ -227,6 +255,8 @@ def run_sandbox_render(project_root: Path) -> SandboxRenderResult:
     tool_results: list[SandboxRenderToolResult] = []
     output_path: str | None = None
     artifact_error: str | None = None
+    runtime_error: str | None = None
+    destroyed_after_run = False
     try:
         sandbox = SandboxSync.create(
             settings.image,
@@ -238,6 +268,7 @@ def run_sandbox_render(project_root: Path) -> SandboxRenderResult:
             metadata={
                 "project": "ai-video-agent",
                 "operation": "sandbox-render",
+                "attempt": str(attempt),
             },
         )
         sandbox_id = sandbox.id
@@ -255,11 +286,23 @@ def run_sandbox_render(project_root: Path) -> SandboxRenderResult:
                 output_path = _download_final_video(sandbox, local_output_path)
             except (OSError, RuntimeError, SandboxException) as error:
                 artifact_error = str(error)
+    except (OSError, RuntimeError, SandboxException) as error:
+        runtime_error = str(error)
     finally:
         if sandbox is not None:
-            sandbox.destroy()
+            try:
+                sandbox.destroy()
+                destroyed_after_run = True
+            except (OSError, RuntimeError, SandboxException) as error:
+                destroy_error = f"销毁渲染沙箱失败：{error}"
+                runtime_error = (
+                    f"{runtime_error}；{destroy_error}"
+                    if runtime_error
+                    else destroy_error
+                )
 
     return SandboxRenderResult(
+        attempt=attempt,
         sandbox_id=sandbox_id,
         image=settings.image,
         project_path=str(project_root),
@@ -269,4 +312,6 @@ def run_sandbox_render(project_root: Path) -> SandboxRenderResult:
         render_report_path=str(render_report_path),
         output_path=output_path,
         artifact_error=artifact_error,
+        runtime_error=runtime_error,
+        destroyed_after_run=destroyed_after_run,
     )

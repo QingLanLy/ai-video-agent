@@ -11,7 +11,7 @@ import requests
 from ai_video_agent.config.settings import DashScopeSettings
 
 
-MODEL = "qwen-audio-3.1-tts-plus"
+MODEL = "qwen-audio-3.1-tts-flash"
 VOICE = "longanlingxin_v3.1"
 LANGUAGE = "zh"
 AUDIO_FORMAT = "wav"

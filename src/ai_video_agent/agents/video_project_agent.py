@@ -30,7 +30,8 @@ Skill 后，先完整读取 SKILL.md，再读取 /video-spec.md、/design.md 和
 
 只能修改 /video-project/。/video-spec.md、/design.md、/audio-manifest.json、script.md、/skills/
 和工作区中的上一阶段工程都是只读输入。不要伪造或重写 WAV；外层 Python 会在文本工程
-生成后复制二进制音频。不要执行 shell、npm、npx、HyperFrames CLI 或 FFmpeg，也不要声称已经
+生成后创建 assets/audio 并复制二进制音频。不要创建 assets、output、vendor、
+占位文件或其他未在 Skill 中列出的文件。不要执行 shell、npm、npx、HyperFrames CLI 或 FFmpeg，也不要声称已经
 检查、预览或渲染视频。结束前必须读回 index.html、package.json、build-report.md 和
 所有场景文件，确认内容已经真实落盘。
 """.strip()
@@ -83,6 +84,7 @@ def generate_video_project(
     *,
     run_id: str,
     config: RunnableConfig | None = None,
+    validate_output: bool = True,
 ) -> tuple[VideoProjectSummary, list[str]]:
     """运行工程生成 Agent，可被独立入口和 LangGraph 节点复用。"""
 
@@ -148,11 +150,21 @@ def generate_video_project(
 
     # Agent 只生成文本工程；原始 WAV 由确定性 Python 复制到稳定资源路径。
     stage_audio_assets_for_project(manifest, run_id=run_id)
-    summary = validate_video_project(paths)
-    print(
-        "[video_project] 工程结构检查通过："
-        f"{len(summary.scene_ids)} 幕，{summary.duration_seconds:g} 秒"
-    )
+    if validate_output:
+        summary = validate_video_project(paths)
+        print(
+            "[video_project] 工程结构检查通过："
+            f"{len(summary.scene_ids)} 幕，{summary.duration_seconds:g} 秒"
+        )
+    else:
+        # LangGraph 中由独立 validate_project 节点分类错误，
+        # 这样工程契约错误才能进入共享技术修复分支。
+        summary = VideoProjectSummary(
+            project_path=str(paths.video_project),
+            scene_ids=tuple(scene.scene_id for scene in spec.scenes),
+            duration_seconds=manifest.total_duration_seconds,
+        )
+        print("[video_project] 工程已生成，等待工作流独立校验")
     return summary, [str(call["name"]) for call in calls]
 
 

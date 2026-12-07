@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Literal
 
 from opensandbox.config import ConnectionConfigSync
+from opensandbox.exceptions import SandboxException
 from opensandbox.models.execd import RunCommandOpts
 from opensandbox.models.filesystem import DirectoryListEntry, WriteEntry
 from opensandbox.models.sandboxes import NetworkPolicy
@@ -65,6 +66,7 @@ class SandboxToolResult:
 class SandboxReviewResult:
     """审核沙箱的命令、报告、截图和生命周期证据。"""
 
+    attempt: int
     sandbox_id: str
     image: str
     project_path: str
@@ -74,6 +76,7 @@ class SandboxReviewResult:
     review_report_path: str
     snapshot_paths: tuple[str, ...]
     preview_vendor_path: str | None
+    runtime_error: str | None = None
     network_default_action: str = "deny"
     destroyed_after_run: bool = True
 
@@ -88,6 +91,20 @@ class SandboxReviewResult:
             {"prepare", "snapshot"}.issubset(passed)
             and len(self.snapshot_paths) == 4
             and self.preview_vendor_path is not None
+            and self.runtime_error is None
+            and self.destroyed_after_run
+        )
+
+    @property
+    def repairable(self) -> bool:
+        """只有真正加载工程的 snapshot 命令失败才允许修复工程。"""
+
+        failed = self.failed_tool
+        return (
+            failed is not None
+            and failed.name == "snapshot"
+            and self.runtime_error is None
+            and self.destroyed_after_run
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -96,6 +113,7 @@ class SandboxReviewResult:
         value["failed_tool"] = (
             self.failed_tool.name if self.failed_tool is not None else None
         )
+        value["repairable"] = self.repairable
         return value
 
 
@@ -104,14 +122,21 @@ def format_review_failure(result: SandboxReviewResult) -> str:
 
     failed = result.failed_tool
     if failed is None:
+        if result.runtime_error:
+            return f"审核沙箱运行失败：{result.runtime_error}"
         return "审核产物不完整，请查看沙箱报告。"
     detail = (failed.stderr or failed.stdout or "命令没有返回可读日志").strip()
     if len(detail) > 2_000:
         detail = detail[:1_000] + "\n... 日志已截断 ...\n" + detail[-1_000:]
-    return f"沙箱工具 {failed.name} 执行失败：{detail}"
+    return (
+        f"沙箱工具 {failed.name} 执行失败" f"（exit_code={failed.exit_code}）：{detail}"
+    )
 
 
-def _validate_project_root(project_root: Path) -> tuple[Path, Path, Path, Path]:
+def _validate_project_root(
+    project_root: Path,
+    attempt: int,
+) -> tuple[Path, Path, Path, Path]:
     """确保输入就是某个业务任务的 video-project。"""
 
     if project_root.is_symlink():
@@ -126,9 +151,11 @@ def _validate_project_root(project_root: Path) -> tuple[Path, Path, Path, Path]:
         raise ValueError("只允许上传当前任务的 video-project")
     if not project_root.is_dir():
         raise FileNotFoundError(f"视频工程目录不存在：{project_root}")
+    if attempt < 1:
+        raise ValueError("审核沙箱尝试次数必须大于 0")
     return (
         project_root,
-        run_root / "reports" / "sandbox-review.json",
+        run_root / "reports" / f"sandbox-review-attempt-{attempt}.json",
         run_root / "review",
         project_root / "vendor" / "gsap.min.js",
     )
@@ -174,7 +201,7 @@ def _directory_entries(files: list[WriteEntry]) -> list[WriteEntry]:
     directories = {SANDBOX_PROJECT_ROOT}
     for entry in files:
         current = PurePosixPath(entry.path).parent
-        while current != SANDBOX_PROJECT_ROOT.parent:  # 直到 workspace 为止
+        while current != SANDBOX_PROJECT_ROOT.parent:
             directories.add(current)
             current = current.parent
     return [
@@ -209,10 +236,9 @@ def build_review_tools(settings: SandboxSettings) -> tuple[SandboxTool, ...]:
 
 def _run_tool(sandbox: SandboxSync, tool: SandboxTool) -> SandboxToolResult:
     started_at = monotonic()
-    # SandboxSync
     execution = sandbox.commands.run(
         tool.command,
-        opts=RunCommandOpts( 
+        opts=RunCommandOpts(
             working_directory=str(SANDBOX_PROJECT_ROOT),
             timeout=timedelta(seconds=tool.timeout_seconds),
         ),
@@ -231,7 +257,7 @@ def _run_tool(sandbox: SandboxSync, tool: SandboxTool) -> SandboxToolResult:
 def _download_file(
     sandbox: SandboxSync,
     remote_path: PurePosixPath,
-    local_path: Path, 
+    local_path: Path,
 ) -> str:
     data = sandbox.files.read_bytes(str(remote_path))
     if not data:
@@ -268,7 +294,11 @@ def _download_snapshots(
     return tuple(local_paths)
 
 
-def run_sandbox_review(project_root: Path) -> SandboxReviewResult:
+def run_sandbox_review(
+    project_root: Path,
+    *,
+    attempt: int = 1,
+) -> SandboxReviewResult:
     """上传当前工程，生成截图并下载证据后销毁沙箱。"""
 
     (
@@ -276,7 +306,7 @@ def run_sandbox_review(project_root: Path) -> SandboxReviewResult:
         review_report_path,
         review_root,
         local_vendor_path,
-    ) = _validate_project_root(project_root)
+    ) = _validate_project_root(project_root, attempt)
     settings = load_sandbox_settings()
     files = collect_project_files(project_root)
     connection = ConnectionConfigSync(
@@ -292,6 +322,8 @@ def run_sandbox_review(project_root: Path) -> SandboxReviewResult:
     tool_results: list[SandboxToolResult] = []
     snapshot_paths: tuple[str, ...] = ()
     preview_vendor_path: str | None = None
+    runtime_error: str | None = None
+    destroyed_after_run = False
     try:
         sandbox = SandboxSync.create(
             settings.image,
@@ -303,6 +335,7 @@ def run_sandbox_review(project_root: Path) -> SandboxReviewResult:
             metadata={
                 "project": "ai-video-agent",
                 "operation": "sandbox-review",
+                "attempt": str(attempt),
             },
         )
         sandbox_id = sandbox.id
@@ -322,11 +355,23 @@ def run_sandbox_review(project_root: Path) -> SandboxReviewResult:
                 local_vendor_path,
             )
             snapshot_paths = _download_snapshots(sandbox, review_root)
+    except (OSError, RuntimeError, SandboxException) as error:
+        runtime_error = str(error)
     finally:
         if sandbox is not None:
-            sandbox.destroy()
+            try:
+                sandbox.destroy()
+                destroyed_after_run = True
+            except (OSError, RuntimeError, SandboxException) as error:
+                destroy_error = f"销毁审核沙箱失败：{error}"
+                runtime_error = (
+                    f"{runtime_error}；{destroy_error}"
+                    if runtime_error
+                    else destroy_error
+                )
 
     return SandboxReviewResult(
+        attempt=attempt,
         sandbox_id=sandbox_id,
         image=settings.image,
         project_path=str(project_root),
@@ -336,4 +381,6 @@ def run_sandbox_review(project_root: Path) -> SandboxReviewResult:
         review_report_path=str(review_report_path),
         snapshot_paths=snapshot_paths,
         preview_vendor_path=preview_vendor_path,
+        runtime_error=runtime_error,
+        destroyed_after_run=destroyed_after_run,
     )
